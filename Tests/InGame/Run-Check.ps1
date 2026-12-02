@@ -1,0 +1,133 @@
+# Runs the Phil's Observatory in-game check (ObsCheck.cs) once on a test install, then puts the install back
+# exactly as it was.
+#   - Refuses to start if KSP is running, if it's pointed at the main install, or if anything it adds already exists.
+#   - Notes every file in the install (size and time) and keeps copies of the files KSP rewrites on a launch.
+#   - Adds, for this run only: the mods the check needs that the install lacks (copied from the main install,
+#     the files CKAN lists, md5-checked; see -FileList), Phil's Observatory, and the check plugin.
+#   - Launches KSP once and waits for the check to quit it (closes only the KSP it started, after a timeout).
+#   - Archives results, screenshots and logs in out\<time>.
+#   - Removes everything it added, puts back the rewritten files, deletes any other new file, and reports
+#     any file that differs from before.
+# Build first: MSBuild on ..\..\PhilsObservatory.csproj and on ObsCheck.csproj.
+param(
+  [Parameter(Mandatory = $true)][string]$KspRoot,   # the test install (never the main one: the script refuses)
+  [string]$MainRoot = 'C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program',
+  [Parameter(Mandatory = $true)][string]$FileList,   # tab-separated: module, file (relative to the KSP root), bytes, md5
+  [int]$TimeoutMinutes = 25
+)
+$ErrorActionPreference = 'Stop'
+$K = (Resolve-Path $KspRoot).Path.TrimEnd('\')
+$here = $PSScriptRoot
+$repo = (Resolve-Path (Join-Path $here '..\..')).Path
+$arch = Join-Path $here ('out\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+
+if ($K -eq (Resolve-Path $MainRoot).Path.TrimEnd('\')) { 'ABORT: never on the main install'; exit 2 }
+if (Get-Process KSP_x64 -ErrorAction SilentlyContinue) { 'ABORT: KSP is running'; exit 2 }
+$rows = Import-Csv $FileList -Delimiter "`t"
+$tempTop = @($rows | ForEach-Object { ($_.file -split '/')[0..1] -join '\' } | Sort-Object -Unique) + @('GameData\PhilsObservatory', 'GameData\zz_ObsCheck', 'ObsCheck', 'saves\zz_ObsCheck')
+foreach ($t in $tempTop) { if (Test-Path "$K\$t") { "ABORT: $t already exists in $K"; exit 3 } }
+New-Item -ItemType Directory -Force $arch, "$arch\kept" | Out-Null
+"Temporary folders: $($tempTop -join ', ')"
+
+# Everything in the install before the run.
+function Snapshot { Get-ChildItem $K -Recurse -File -Force | ForEach-Object { [pscustomobject]@{ Path = $_.FullName.Substring($K.Length + 1); Len = $_.Length; Time = $_.LastWriteTimeUtc.Ticks } } }
+$before = @{}; foreach ($f in Snapshot) { $before[$f.Path] = $f }
+$dirsBefore = @{}; Get-ChildItem $K -Recurse -Directory -Force | ForEach-Object { $dirsBefore[$_.FullName.Substring($K.Length + 1)] = 1 }
+"Install has $($before.Count) files and $($dirsBefore.Count) folders before the run"
+
+# Files and folders KSP, ModuleManager and MechJeb rewrite on a launch: kept and put back md5-identical.
+# Also every small settings, log or text file outside the saves: mods rewrite their own on a launch (Toolbar Control's
+# button list, Kerbal Engineer's settings and log...).
+$keptFiles = @('settings.cfg', 'PartDatabase.cfg', 'KSP.log') + (Get-ChildItem "$K\GameData" -File -Filter 'ModuleManager.*' | Where-Object { $_.Extension -ne '.dll' } | ForEach-Object { 'GameData\' + $_.Name })
+$keptFiles += Get-ChildItem $K -Recurse -File -Force | Where-Object {
+    $_.Length -lt 2MB -and $_.Extension -in '.cfg', '.xml', '.log', '.txt', '.json', '.dat', '.settings', '.ksp' -and
+    $_.FullName -notlike "$K\saves\*" -and $_.FullName -notlike "$K\KSP_x64_Data\*" } | ForEach-Object { $_.FullName.Substring($K.Length + 1) }
+$keptFiles = @($keptFiles | Sort-Object -Unique)
+$keptHash = @{}
+foreach ($f in $keptFiles) { if (Test-Path "$K\$f") { $dst = "$arch\kept\$f"; New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null; Copy-Item "$K\$f" $dst -Force; $keptHash[$f] = (Get-FileHash "$K\$f" -Algorithm MD5).Hash } }
+"Kept $($keptHash.Count) files KSP may rewrite"
+
+try {
+  # The mods the check needs, from the main install (read only there), md5-checked.
+  $bad = 0
+  foreach ($r in $rows) {
+    $src = Join-Path $MainRoot ($r.file -replace '/', '\'); $dst = Join-Path $K ($r.file -replace '/', '\')
+    New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+    Copy-Item $src $dst -Force
+    if ((Get-FileHash $dst -Algorithm MD5).Hash.ToLower() -ne $r.md5) { $bad++; "MD5 MISMATCH $($r.file)" }
+  }
+  "Copied $($rows.Count) files for the run ($bad md5 mismatches)"
+  if ($bad) { throw 'copy mismatch' }
+  # KSPCommunityFixes asks once, in a window that waits for a click, whether to build its texture cache; the answer
+  # lives in its PluginData (not copied: it's also where the big cache goes). Answer it for the run: no cache.
+  if (Test-Path "$K\GameData\KSPCommunityFixes") {
+    New-Item -ItemType Directory -Force "$K\GameData\KSPCommunityFixes\PluginData" | Out-Null
+    Set-Content "$K\GameData\KSPCommunityFixes\PluginData\PNGTextureCache.cfg" "userOptInChoiceDone = True`r`ntextureCacheEnabled = False" -Encoding ascii
+  }
+  # Phil's Observatory and the check.
+  Copy-Item "$repo\GameData\PhilsObservatory" "$K\GameData\PhilsObservatory" -Recurse -Force
+  Copy-Item "$repo\bin\Release\PhilsObservatory.dll" "$K\GameData\PhilsObservatory\Plugins\" -Force
+  New-Item -ItemType Directory -Force "$K\GameData\zz_ObsCheck\Plugins", "$K\ObsCheck" | Out-Null
+  Copy-Item "$here\bin\ObsCheck.dll" "$K\GameData\zz_ObsCheck\Plugins\" -Force
+  # Test-only parts in the original colors, for the before/after picture (made by Tools\Make-Textures.ps1).
+  Copy-Item "$here\Before.cfg" "$K\GameData\zz_ObsCheck\" -Force
+  Copy-Item "$here\before" "$K\GameData\zz_ObsCheck\before" -Recurse -Force
+  Set-Content "$K\ObsCheck\run.flag" 'run' -Encoding ascii
+  "Phil's Observatory DLL md5 " + (Get-FileHash "$K\GameData\PhilsObservatory\Plugins\PhilsObservatory.dll" -Algorithm MD5).Hash.ToLower()
+
+  $p = Start-Process -FilePath "$K\KSP_x64.exe" -WorkingDirectory $K -PassThru
+  $t0 = Get-Date; "Started KSP pid $($p.Id) at $($t0.ToString('HH:mm:ss'))"
+  # Waits for KSP to quit itself. Gives up (closing only this KSP) if the check hasn't started within 10 minutes,
+  # if its results haven't moved for 6, or after the overall limit.
+  $res = "$K\ObsCheck\results.log"; $stuck = $null
+  while (-not $p.HasExited) {
+    Start-Sleep -Seconds 10
+    $age = ((Get-Date) - $t0).TotalMinutes
+    if (-not (Test-Path $res)) { if ($age -gt 10) { $stuck = 'the check never started (10 min)' } }
+    elseif (((Get-Date) - (Get-Item $res).LastWriteTime).TotalMinutes -gt 6) { $stuck = 'no progress for 6 min' }
+    if ($age -gt $TimeoutMinutes) { $stuck = "over $TimeoutMinutes min" }
+    if ($stuck) {
+      "GIVING UP: $stuck; closing the KSP this script started"
+      [void]$p.CloseMainWindow(); if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force }
+      break
+    }
+  }
+  "KSP exited after $([int]((Get-Date) - $t0).TotalSeconds)s"
+  Copy-Item "$K\KSP.log" "$arch\KSP.log" -Force
+  if (Test-Path "$K\Logs\ModuleManager") { Copy-Item "$K\Logs\ModuleManager" "$arch\MM-logs" -Recurse -Force }
+  Get-ChildItem "$K\ObsCheck" -File | Where-Object { $_.Name -ne 'run.flag' } | Copy-Item -Destination $arch -Force
+}
+finally {
+  # Remove what the run added.
+  foreach ($t in $tempTop) { if (Test-Path "$K\$t") { Remove-Item "$K\$t" -Recurse -Force } }
+  if ((Test-Path "$K\GameData\REPOSoftTech") -and -not (Get-ChildItem "$K\GameData\REPOSoftTech" -Recurse -File)) { Remove-Item "$K\GameData\REPOSoftTech" -Recurse -Force }
+  # Put back what KSP rewrote, and each kept file's time as it was.
+  $putBack = 0
+  foreach ($f in $keptFiles) {
+    if (Test-Path "$arch\kept\$f") {
+      if (-not (Test-Path "$K\$f") -or (Get-FileHash "$K\$f" -Algorithm MD5).Hash -ne $keptHash[$f]) { Copy-Item "$arch\kept\$f" "$K\$f" -Force; $putBack++; "Put back: $f" }
+      if ($before.ContainsKey($f)) { (Get-Item "$K\$f" -Force).LastWriteTimeUtc = [DateTime]::new($before[$f].Time, [DateTimeKind]::Utc) }
+    } elseif (Test-Path "$K\$f") { Remove-Item "$K\$f" -Force }
+  }
+  $kbad = @($keptHash.Keys | Where-Object { -not (Test-Path "$K\$_") -or (Get-FileHash "$K\$_" -Algorithm MD5).Hash -ne $keptHash[$_] })
+  "Rewritten files put back: $($keptHash.Count); md5 mismatches: " + $(if ($kbad) { $kbad -join ', ' } else { 'none' })
+  # Any other file that's new is the run's: remove it. Any other change is reported.
+  $after = Snapshot
+  $new = @($after | Where-Object { -not $before.ContainsKey($_.Path) })
+  foreach ($n in $new) { "Removing new file: $($n.Path)"; Remove-Item "$K\$($n.Path)" -Force }
+  $changed = @($after | Where-Object { $before.ContainsKey($_.Path) -and -not $keptHash.ContainsKey($_.Path) -and ($before[$_.Path].Len -ne $_.Len -or $before[$_.Path].Time -ne $_.Time) })
+  $afterPaths = @{}; foreach ($a in $after) { $afterPaths[$a.Path] = 1 }
+  $missing = @($before.Keys | Where-Object { -not $afterPaths.ContainsKey($_) })
+  "Other files changed: " + $(if ($changed) { ($changed | ForEach-Object Path) -join ', ' } else { 'none' })
+  "Files missing: " + $(if ($missing) { $missing -join ', ' } else { 'none' })
+  # Folders the run made (saves, thumbs and the like), now empty.
+  Get-ChildItem $K -Recurse -Directory -Force | Sort-Object { $_.FullName.Length } -Descending | ForEach-Object {
+    $rel = $_.FullName.Substring($K.Length + 1)
+    if (-not $dirsBefore.ContainsKey($rel) -and -not (Get-ChildItem $_.FullName -Force)) { "Removing new empty folder: $rel"; Remove-Item $_.FullName -Force } }
+  $dirsGone = @($dirsBefore.Keys | Where-Object { -not (Test-Path "$K\$_") })
+  "Folders missing: " + $(if ($dirsGone) { $dirsGone -join ', ' } else { 'none' })
+  "Saves now: " + ((Get-ChildItem "$K\saves" -Directory | ForEach-Object Name) -join ', ')
+  "KSP running: " + [bool](Get-Process KSP_x64 -ErrorAction SilentlyContinue)
+  "Archive: $arch"
+}
+Get-Content "$arch\results.log" -ErrorAction SilentlyContinue | Select-String 'FAIL|DONE|FATAL'

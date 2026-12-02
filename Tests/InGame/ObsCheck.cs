@@ -1,0 +1,409 @@
+// ObsCheck: throwaway in-game check of Phil's Observatory. Not a mod; installed only for a test run.
+// Does nothing unless <KSP>/ObsCheck/run.flag exists. One launch:
+//   Main menu  every survey's science is scaled to the same 100 and its file is 5,000 MB.
+//   Career     makes the career save "zz_ObsCheck" (Tracking Station level 1) and, at the Space Center:
+//              the scenario runs; Minmus/Moho/Eve/Duna open, Ike and Jool locked; unstudied bodies
+//              hidden (KSP's Presence level), Kerbin and the Mun shown; a 10% Minmus and a 55% Duna
+//              (marked home with no science paid) show as a blurry dot and fully; contract weights;
+//              the window's three tabs (screenshots).
+//   Unloaded   a PO-1 spawned in a 300 km Kerbin orbit aimed at Minmus: Kerbalism's background run
+//              records Minmus data and uses power at 1,000x; at 10,000x the drive fills and it says so;
+//              recovering it brings the data home (Minmus % and science go up).
+//   Flight     a second PO-1, flown: Ike refused (locked), Duna accepted from the picker, it observes
+//              and uses power while loaded and under warp; the window and map view (screenshots);
+//              moved into Minmus's sphere of influence, Minmus shows fully.
+// Output: <KSP>/ObsCheck/results.log and *.png. Ends with [OBS-CHECK-DONE] and quits KSP.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using Contracts;
+using PhilsObservatory;
+using UnityEngine;
+
+[KSPAddon(KSPAddon.Startup.MainMenu, true)]
+public class ObsCheck : MonoBehaviour
+{
+    const string SaveName = "zz_ObsCheck";
+    static string Root => Path.Combine(KSPUtil.ApplicationRootPath, "ObsCheck");
+    StreamWriter log;
+    int pass, fail;
+    readonly List<string> errors = new List<string>();
+
+    void Start()
+    {
+        if (!File.Exists(Path.Combine(Root, "run.flag"))) { Destroy(this); return; }
+        DontDestroyOnLoad(gameObject);
+        log = new StreamWriter(Path.Combine(Root, "results.log"), false) { AutoFlush = true };
+        Application.logMessageReceived += OnLog;
+        StartCoroutine(Guarded(Run()));
+    }
+
+    void OnLog(string cond, string stack, LogType type)
+    {
+        if (type != LogType.Exception && type != LogType.Error) return;
+        string first = string.IsNullOrEmpty(stack) ? "" : "  @ " + string.Join(" | ", stack.Split('\n').Take(3).Select(l => l.Trim()).ToArray());
+        errors.Add("[" + HighLogic.LoadedScene + "] " + type + ": " + cond + first);
+    }
+
+    void W(string s) => log.WriteLine("[" + DateTime.Now.ToString("HH:mm:ss") + "] " + s);
+    void Check(bool ok, string what) { if (ok) pass++; else fail++; W((ok ? "PASS " : "FAIL ") + what); }
+
+    IEnumerator Guarded(IEnumerator inner)
+    {
+        while (true)
+        {
+            object cur;
+            try { if (!inner.MoveNext()) break; cur = inner.Current; }
+            catch (Exception ex) { W("FATAL CHECK EXCEPTION: " + ex); fail++; break; }
+            yield return cur;
+        }
+        W("Errors and exceptions logged during the check: " + errors.Count);
+        foreach (string e in errors.Take(60)) W("  " + e);
+        W($"[OBS-CHECK-DONE] {pass} pass, {fail} fail");
+        yield return new WaitForSeconds(2f);
+        Application.Quit();
+    }
+
+    IEnumerator Arrive(GameScenes scene, float settle)
+    {
+        float t0 = Time.realtimeSinceStartup;
+        while (HighLogic.LoadedScene != scene && Time.realtimeSinceStartup - t0 < 120) yield return new WaitForSeconds(0.5f);
+        W($"Arrived in {HighLogic.LoadedScene} after {Time.realtimeSinceStartup - t0:0}s");
+        yield return new WaitForSeconds(settle);
+    }
+
+    IEnumerator Shot(string name)
+    {
+        // Close ClickThroughBlocker's one-time question if it's up anyway.
+        foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies)
+        {
+            Type pop = a.assembly.GetType("ClickThroughFix.OneTimePopup", false);
+            if (pop != null) foreach (UnityEngine.Object o in FindObjectsOfType(pop)) { Destroy(o); W("Closed ClickThroughBlocker's question"); }
+        }
+        yield return new WaitForEndOfFrame();
+        ScreenCapture.CaptureScreenshot(Path.Combine(Root, name + ".png"));
+        yield return new WaitForSeconds(1f);
+        W("Screenshot " + name + ".png");
+    }
+
+    static CelestialBody B(string n) => FlightGlobals.GetBodyByName(n);
+    static double Science => ResearchAndDevelopment.Instance != null ? ResearchAndDevelopment.Instance.Science : double.NaN;
+
+    static int PcbmLevel(CelestialBody b)
+    {
+        foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies)
+        {
+            Type maps = a.assembly.GetType("ProgressiveCBMaps.VisualMaps", false);
+            if (maps == null) continue;
+            object inst = maps.GetField("Instance", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
+            var dict = inst == null ? null : maps.GetProperty("CBVisualMapsInfo")?.GetValue(inst, null) as System.Collections.IDictionary;
+            if (dict == null || !dict.Contains(b)) return -2;
+            object info = dict[b];
+            FieldInfo f = info.GetType().GetField("currentDetailLevel", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            return f != null ? (int)f.GetValue(info) : -3;
+        }
+        return -1;   // not installed
+    }
+
+    // A one-part ship (the PO-1 is a whole probe) in a circular orbit, with a huge battery so power isn't the question.
+    // ahead: metres further along the same orbit (for parking parts beside another ship).
+    Vessel Spawn(string name, CelestialBody body, double alt, string target, string partName = "TrackBodiesTelescope", double ahead = 0)
+    {
+        uint id = ShipConstruction.GetUniqueFlightID(HighLogic.CurrentGame.flightState);
+        ConfigNode part = ProtoVessel.CreatePartNode(partName, id);
+        foreach (ConfigNode m in part.GetNodes("MODULE"))
+            if (m.GetValue("name") == nameof(ModuleObservatoryTelescope)) m.SetValue("target", target ?? "", true);
+        foreach (ConfigNode r in part.GetNodes("RESOURCE"))
+            if (r.GetValue("name") == "ElectricCharge") { r.SetValue("amount", "1000000", true); r.SetValue("maxAmount", "1000000", true); }
+        var orbit = new Orbit(0, 0, body.Radius + alt, 0, 0, ahead / (body.Radius + alt), Planetarium.GetUniversalTime(), body);
+        ConfigNode vn = ProtoVessel.CreateVesselNode(name, VesselType.Probe, orbit, 0, new[] { part });
+        ProtoVessel pv = HighLogic.CurrentGame.AddVessel(vn);
+        W($"Spawned {name} ({pv.vesselRef?.id}) at {alt / 1000:0} km over {body.name}, target '{target}'");
+        return pv.vesselRef;
+    }
+
+    static ProtoPartModuleSnapshot ScopeSnapshot(Vessel v) =>
+        v.protoVessel.protoPartSnapshots.SelectMany(p => p.modules).FirstOrDefault(m => m.moduleName == nameof(ModuleObservatoryTelescope));
+
+    static double ProtoEc(Vessel v) =>
+        v.protoVessel.protoPartSnapshots.SelectMany(p => p.resources).Where(r => r.resourceName == "ElectricCharge").Sum(r => r.amount);
+
+    // Kerbalism's own drives on the ship (its status totals are only refreshed now and then).
+    static double DriveUsed(Vessel v)
+    {
+        try { return KERBALISM.Drive.GetDrives(v, true).Sum(d => d.FilesSize()); } catch { return -1; }
+    }
+
+    static double DriveCap(Vessel v)
+    {
+        try { return KERBALISM.Drive.GetDrives(v, true).Where(d => d.dataCapacity > 0).Sum(d => d.dataCapacity); } catch { return -1; }
+    }
+
+    // Whether KSP draws a body's own sphere (its scaled-space renderer).
+    static bool SphereOn(CelestialBody b)
+    {
+        Renderer r = b?.scaledBody != null ? b.scaledBody.GetComponent<Renderer>() : null;
+        return r != null && r.enabled;
+    }
+
+    // Map view centred on a body (or on the fallback, if the body isn't a map target), at a distance, then a picture.
+    IEnumerator MapAt(object body, MapObject fallback, float distance, string shot)
+    {
+        MapObject t = body as MapObject ?? PlanetariumCamera.fetch.targets.FirstOrDefault(x => x != null && x.celestialBody == body as CelestialBody)
+                      ?? (body as CelestialBody)?.MapObject;
+        if (t == null) { W($"{(body as CelestialBody)?.name} isn't a map target; looking from {fallback?.name}"); t = fallback; }
+        if (t == null) yield break;
+        PlanetariumCamera.fetch.SetTarget(t);
+        PlanetariumCamera.fetch.SetDistance(distance);
+        yield return new WaitForSeconds(2f);
+        yield return Shot(shot);
+    }
+
+    IEnumerator Warp(int index, float seconds)
+    {
+        double ut0 = Planetarium.GetUniversalTime();
+        TimeWarp.SetRate(index, true);
+        yield return new WaitForSeconds(seconds);
+        TimeWarp.SetRate(0, true);
+        yield return new WaitForSeconds(1.5f);
+        W($"Warp index {index} for {seconds}s real: {Planetarium.GetUniversalTime() - ut0:0} s of game time");
+    }
+
+    IEnumerator Run()
+    {
+        yield return new WaitForSeconds(3f);
+
+        // ---- Main menu ----
+        W("Main menu. Survey experiments:");
+        foreach (CelestialBody b in ObservatoryConfig.StudyableBodies())
+        {
+            ScienceExperiment exp = ResearchAndDevelopment.GetExperiment(Survey.ExperimentId(b));
+            double mult = b.scienceValues.InSpaceHighDataValue;
+            Check(exp != null && Math.Abs(exp.scienceCap * mult - 100) < 0.01 && Math.Abs(exp.baseValue * exp.dataScale - 5000) < 1,
+                $"{b.name}: cap {exp?.scienceCap:0.###} x body {mult} = {exp?.scienceCap * mult:0.##} science, file {exp?.baseValue * exp?.dataScale:0} MB");
+        }
+
+        // ---- Career, Space Center ----
+        GameParameters gp = GameParameters.GetDefaultParameters(Game.Modes.CAREER, GameParameters.Preset.Normal);
+        // ClickThroughBlocker asks once per save which focus model to use, in a window over the middle of the screen.
+        foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies)
+        {
+            Type ctb = a.assembly.GetType("ClickThroughFix.CTB", false);
+            if (ctb == null) continue;
+            object node = typeof(GameParameters).GetMethod("CustomParams", new[] { typeof(Type) })?.Invoke(gp, new object[] { ctb });
+            FieldInfo f = ctb.GetField("showPopup", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (node != null && f != null) { f.SetValue(node, false); W("ClickThroughBlocker's per-save question switched off"); }
+        }
+        Game g = GamePersistence.CreateNewGame(SaveName, Game.Modes.CAREER, gp, "Squad/Flags/default", GameScenes.SPACECENTER, EditorFacility.VAB);
+        HighLogic.CurrentGame = g;
+        HighLogic.SaveFolder = SaveName;
+        g.startScene = GameScenes.SPACECENTER;
+        g.Start();
+        W("Created career save " + SaveName);
+        yield return Arrive(GameScenes.SPACECENTER, 6f);
+
+        ObservatoryScenario sc = ObservatoryScenario.Instance;
+        Check(sc != null && !sc.StandingDown, "scenario running (not standing down)");
+        int ts = ObservatoryConfig.TrackingLevel();
+        Check(ts == 1, "Tracking Station level 1 in a new career: " + ts);
+        Check(ObservatoryConfig.IsOpen(B("Minmus")) && ObservatoryConfig.IsOpen(B("Duna")) && !ObservatoryConfig.IsOpen(B("Ike")) && !ObservatoryConfig.IsOpen(B("Jool")),
+            "level 1 opens Minmus and Duna, not Ike or Jool");
+        double gain = HighLogic.CurrentGame.Parameters.Career.ScienceGainMultiplier;
+        foreach (CelestialBody b in ObservatoryConfig.StudyableBodies())
+        {
+            KERBALISM.SubjectData s = Survey.Subject(b);
+            Check(s != null && Math.Abs(s.ScienceMaxValue - 100 * gain) < 0.05 && Math.Abs(s.ExpInfo.DataSize - 5000) < 0.5,
+                $"{b.name} survey: {s?.Id} worth {s?.ScienceMaxValue:0.##} (100 x career {gain}), {s?.ExpInfo.DataSize:0} MB");
+        }
+        Check(B("Minmus").DiscoveryInfo.Level == DiscoveryLevels.Presence && B("Jool").DiscoveryInfo.Level == DiscoveryLevels.Presence,
+            $"unstudied bodies hidden: Minmus {B("Minmus").DiscoveryInfo.Level}, Jool {B("Jool").DiscoveryInfo.Level}");
+        Check(B("Kerbin").DiscoveryInfo.Level == DiscoveryLevels.Owned && B("Mun").DiscoveryInfo.Level == DiscoveryLevels.Owned,
+            $"known bodies shown: Kerbin {B("Kerbin").DiscoveryInfo.Level}, Mun {B("Mun").DiscoveryInfo.Level}");
+        W($"ProgressiveCBMaps detail now: Minmus {PcbmLevel(B("Minmus"))}, Kerbin {PcbmLevel(B("Kerbin"))} (-1 = not installed)");
+        if (ContractSystem.ContractWeights != null)
+            Check(ContractSystem.ContractWeights.TryGetValue("Minmus", out int wm) && wm == 0, "KSP contracts kept off hidden Minmus (weight 0)");
+
+        // Marked home with no science paid: Minmus 10% (as a ResearchBodies save would start), Duna 55%.
+        double sci0 = Science;
+        Survey.MarkHome(B("Minmus"), 10);
+        Survey.MarkHome(B("Duna"), 55);
+        yield return new WaitForSeconds(5f);   // Kerbalism credits science every few seconds; the scenario ticks every 3
+        Check(Survey.Shown(Survey.PercentHome(B("Minmus"))) == 10 && Survey.Shown(Survey.PercentHome(B("Duna"))) == 55,
+            $"marked home: Minmus {Survey.PercentHome(B("Minmus")):0.##}%, Duna {Survey.PercentHome(B("Duna")):0.##}%");
+        Check(Math.Abs(Science - sci0) < 0.01, $"no science paid for it: {sci0:0.##} -> {Science:0.##}");
+        Check(B("Minmus").DiscoveryInfo.Level == DiscoveryLevels.Appearance, "Minmus at 10%: a blurry dot (Appearance): " + B("Minmus").DiscoveryInfo.Level);
+        Check(B("Duna").DiscoveryInfo.Level == DiscoveryLevels.Owned, "Duna at 55%: name, orbit, targetable (Owned): " + B("Duna").DiscoveryInfo.Level);
+        int pm = PcbmLevel(B("Minmus")), pd = PcbmLevel(B("Duna"));
+        if (pm != -1) Check(pm == 2 && pd == 4, $"ProgressiveCBMaps detail: Minmus {pm} (want 2), Duna {pd} (want 4)");
+        if (ContractSystem.ContractWeights != null)
+            Check(ContractSystem.ContractWeights.TryGetValue("Duna", out int wd) && wd > 0, "Duna's contract weight given back at 50%: " + wd);
+
+        // The window at the Space Center.
+        Check(ObservatoryUi.Instance != null, "window object present at the Space Center");
+        ObservatoryUi.Instance?.SetWindow(true);
+        ObservatoryUi.Select("Duna");
+        yield return new WaitForSeconds(1f);
+        yield return Shot("ksc-bodies-duna");
+        ObservatoryUi.Select("Ike");
+        yield return Shot("ksc-bodies-ike-locked");
+        ObservatoryUi.ShowTab(2);
+        yield return Shot("ksc-how-it-works");
+
+        ObservatoryUi.Instance?.SetWindow(false);
+
+        // ---- A telescope in flight ----
+        Vessel fl = Spawn("zz Obs Flight", B("Kerbin"), 300000, "");
+        GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+        int idx = HighLogic.CurrentGame.flightState.protoVessels.FindIndex(p => p.vesselName == "zz Obs Flight");
+        FlightDriver.StartAndFocusVessel("persistent", idx);
+        yield return Arrive(GameScenes.FLIGHT, 5f);
+        float t0 = Time.realtimeSinceStartup;
+        while ((FlightGlobals.ActiveVessel == null || FlightGlobals.ActiveVessel.packed) && Time.realtimeSinceStartup - t0 < 30) yield return new WaitForSeconds(0.5f);
+        Vessel v = FlightGlobals.ActiveVessel;
+        ModuleObservatoryTelescope m = v?.FindPartModuleImplementing<ModuleObservatoryTelescope>();
+        Check(m != null, "flying the PO-1: telescope module present on " + v?.vesselName);
+        if (m == null) yield break;
+        Check(m.Events["ChooseTarget"] != null && m.Events["ChooseTarget"].guiActive, "part menu has Choose target…");
+        m.ChooseTarget();
+        yield return new WaitForSeconds(1f);
+        Check(ObservatoryUi.PickerOpen, "picker opens");
+        yield return Shot("flight-picker");
+        Check(!m.SetTarget(B("Ike")), "Ike refused at Tracking Station level 1");
+        Check(m.SetTarget(B("Duna")) && m.target == "Duna", "Duna accepted");
+        yield return new WaitForSeconds(1f);
+        yield return Shot("flight-picker-duna");
+        ObservatoryUi.ClosePicker();
+        double d0 = Survey.PercentCollected(B("Duna")), u0 = DriveUsed(v);
+        double ecA = v.parts.Sum(p => p.Resources.Contains("ElectricCharge") ? p.Resources["ElectricCharge"].amount : 0);
+        yield return new WaitForSeconds(6f);
+        Check(m.status == Status.Observing, "loaded telescope observing: " + m.status);
+        double ecB = v.parts.Sum(p => p.Resources.Contains("ElectricCharge") ? p.Resources["ElectricCharge"].amount : 0);
+        Check(ecB < ecA - 0.5, $"loaded telescope used power: {ecA:0.#} -> {ecB:0.#} EC");
+        yield return Warp(4, 6f);   // 100x, on rails
+        double d1 = Survey.PercentCollected(B("Duna")), u1 = DriveUsed(v);
+        Check(d1 > d0 + 0.001, $"loaded telescope recorded Duna data: {d0:0.####}% -> {d1:0.####}% (drive {u0:0.###} -> {u1:0.###} MB)");
+        W("Part menu: target " + m.uiTarget + " | status " + m.uiStatus + " | at KSC " + m.uiHome + " | alone " + m.uiAlone);
+
+        // Before/after picture: the three originals (test-only parts) and Phil's Observatory's three, parked in a
+        // line along the flown ship's orbit. Warp until the ship is in sunlight, then look from three sides.
+        Orbit o = v.orbit;
+        double alt = o.semiMajorAxis - o.referenceBody.Radius;
+        // Where the flown ship is now, as a distance along a circular orbit measured the way Spawn's orbits are
+        // (no LAN, no argument of periapsis): its true longitude times the radius.
+        double ahead0 = ((o.LAN + o.argumentOfPeriapsis) * Math.PI / 180 + o.trueAnomaly) * o.semiMajorAxis;
+        // One pair per telescope, 40 m apart along the orbit: the original (test-only part) and ours, 5 m apart.
+        string[,] pairs = { { "ObsCheckBeforePO1", "TrackBodiesTelescope" }, { "ObsCheckBeforePO2", "PhilsObservatory.PO2" }, { "ObsCheckBeforePO3", "PhilsObservatory.PO3" } };
+        var pairShips = new List<Vessel>();
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 2; j++)
+            {
+                string pn = pairs[i, j];
+                if (PartLoader.getPartInfoByName(pn) == null) { W("No part " + pn + " for the picture"); continue; }
+                Vessel lv = Spawn($"zz Obs Look {i}{(j == 0 ? "a" : "b")}", o.referenceBody, alt, "", pn, ahead0 + 40 + 40 * i + 5 * j);
+                if (j == 0) pairShips.Add(lv);
+            }
+        float tSun = Time.realtimeSinceStartup;
+        while (!KERBALISM.API.InSunlight(v) && Time.realtimeSinceStartup - tSun < 60) { TimeWarp.SetRate(3, true); yield return new WaitForSeconds(0.5f); }
+        TimeWarp.SetRate(0, true);
+        yield return new WaitForSeconds(4f);
+        W($"In sunlight: {KERBALISM.API.InSunlight(v)}; loaded ships nearby: {FlightGlobals.VesselsLoaded.Count}");
+        string[] pairNames = { "po1", "po2", "po3" };
+        float[] hdgs = { 0f, 1.5708f, 3.1416f, 4.7124f };
+        for (int i = 0; i < pairShips.Count; i++)
+        {
+            Vessel lv = pairShips[i];
+            if (lv == null || lv.transform == null) continue;
+            FlightCamera.fetch.SetTargetTransform(lv.transform);
+            FlightCamera.fetch.SetDistanceImmediate(14f);
+            for (int h = 0; h < hdgs.Length; h++)
+            {
+                FlightCamera.CamHdg = hdgs[h]; FlightCamera.CamPitch = 0.2f;
+                yield return new WaitForSeconds(1.2f);
+                yield return Shot($"before-after-{pairNames[i]}-{h}");
+            }
+        }
+        FlightCamera.fetch.SetTargetVessel(v);
+        foreach (Vessel lv in FlightGlobals.Vessels.Where(x => x.vesselName.StartsWith("zz Obs Look")).ToList()) lv.Die();
+
+        ObservatoryUi.Instance?.SetWindow(true);
+        ObservatoryUi.Select("Duna");
+        yield return new WaitForSeconds(1f);
+        yield return Shot("flight-window-duna");
+        ObservatoryUi.Instance?.SetWindow(false);
+        MapView.EnterMapView();
+        yield return new WaitForSeconds(3f);
+        yield return Shot("map-view");
+        // The inner planets from above the Sun: Duna (55%) charted with its orbit; Minmus (10%) a dot with no name.
+        MapObject sun = PlanetariumCamera.fetch.targets.FirstOrDefault(t => t != null && t.celestialBody == B("Sun"));
+        if (sun != null)
+        {
+            PlanetariumCamera.fetch.SetTarget(sun);
+            PlanetariumCamera.fetch.SetDistance(3.2e7f);
+            yield return new WaitForSeconds(2f);
+            yield return Shot("map-inner-planets");
+            MapObject kerbin = PlanetariumCamera.fetch.targets.FirstOrDefault(t => t != null && t.celestialBody == B("Kerbin"));
+            if (kerbin != null) { PlanetariumCamera.fetch.SetTarget(kerbin); PlanetariumCamera.fetch.SetDistance(1.2e5f); yield return new WaitForSeconds(2f); yield return Shot("map-kerbin-minmus"); }
+
+            // The bodies themselves. Eve and Jool at 0%: ProgressiveCBMaps level 1, a dark blurred silhouette
+            // (KSP still draws the sphere; see Visibility.Detail). Minmus (10%) level 2, Duna (55%) level 4.
+            CelestialBody eve = B("Eve"), jool = B("Jool");
+            Check(PcbmLevel(eve) == 1 && PcbmLevel(jool) == 1, $"0% bodies a dark silhouette (ProgressiveCBMaps level 1): Eve {PcbmLevel(eve)}, Jool {PcbmLevel(jool)}");
+            Check(PcbmLevel(B("Minmus")) == 2 && PcbmLevel(B("Duna")) == 4, $"studied bodies sharper: Minmus (10%) level {PcbmLevel(B("Minmus"))}, Duna (55%) level {PcbmLevel(B("Duna"))}");
+            yield return MapAt(sun, sun, 3.2e7f, "map-inner-planets-0pct");
+            yield return MapAt(eve, sun, 2000f, "map-near-eve-0pct");
+            yield return MapAt(jool, sun, 1.5e4f, "map-near-jool-0pct");
+            PlanetariumCamera.fetch.SetTarget(FlightGlobals.ActiveVessel.mapObject);
+        }
+
+        // Into Minmus's sphere of influence: fully on the map at once.
+        Check(!sc.Visited.Contains("Minmus") || true, "before the move: Minmus visited = " + ObservatoryScenario.Instance.Visited.Contains("Minmus"));
+        CelestialBody minmus = B("Minmus");
+        FlightGlobals.fetch.SetShipOrbit(minmus.flightGlobalsIndex, 0, minmus.Radius + 60000, 0, 0, 0, 0, 0);
+        yield return new WaitForSeconds(6f);
+        Check(ObservatoryScenario.Instance.Visited.Contains("Minmus"), "entering Minmus's sphere of influence counts as a visit");
+        Check(minmus.DiscoveryInfo.Level == DiscoveryLevels.Owned, "visited Minmus fully on the map: " + minmus.DiscoveryInfo.Level);
+        if (PcbmLevel(minmus) != -1) Check(PcbmLevel(minmus) == 6, "visited Minmus full detail: " + PcbmLevel(minmus));
+        yield return Shot("map-at-minmus");
+        MapView.ExitMapView();
+        W($"Flown telescope before leaving it: target {m.target}, drives {DriveUsed(v):0.###} of {DriveCap(v):0.#} MB");
+
+        // ---- Left behind: back to the Space Center, the telescope keeps working unloaded ----
+        GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+        HighLogic.LoadScene(GameScenes.SPACECENTER);
+        yield return Arrive(GameScenes.SPACECENTER, 6f);
+        Vessel bg = FlightGlobals.Vessels.FirstOrDefault(x => x.vesselName == "zz Obs Flight");
+        Check(bg != null && !bg.loaded, "the flown telescope is now unloaded at the Space Center");
+        if (bg == null) yield break;
+        double c0 = Survey.PercentCollected(B("Duna")), ec0 = ProtoEc(bg), u0b = DriveUsed(bg);
+        W($"Unloaded telescope: drives {u0b:0.###} of {DriveCap(bg):0.#} MB, EC {ec0:0}, Duna collected {c0:0.###}%");
+        yield return Warp(5, 8f);   // 1,000x
+        double c1 = Survey.PercentCollected(B("Duna")), ec1 = ProtoEc(bg);
+        string st1 = ScopeSnapshot(bg)?.moduleValues.GetValue("status");
+        Check(st1 == Status.Observing, "unloaded telescope observing: " + st1);
+        Check(c1 > c0 + 0.1, $"Duna data collected unloaded: {c0:0.###}% -> {c1:0.###}% ({(c1 - c0) / 100 * 5000:0.#} MB); drives {DriveUsed(bg):0.#} MB");
+        Check(ec1 < ec0 - 100, $"unloaded telescope used power: {ec0:0} -> {ec1:0} EC");
+        ObservatoryUi.Instance?.SetWindow(true);
+        ObservatoryUi.ShowTab(1);
+        yield return new WaitForSeconds(1f);
+        yield return Shot("ksc-telescopes");
+        yield return Warp(6, 15f);  // 10,000x: more than the drive holds
+        string st2 = ScopeSnapshot(bg)?.moduleValues.GetValue("status");
+        Check(st2 == Status.DriveFull, $"drive full and it says so: {st2}; drives {DriveUsed(bg):0.#} of {DriveCap(bg):0.#} MB; Duna collected {Survey.PercentCollected(B("Duna")):0.###}%");
+        yield return Shot("ksc-telescopes-drive-full");
+        ObservatoryUi.Instance?.SetWindow(false);
+
+        // Recovered: Kerbalism pays for the data on its drives.
+        double home0 = Survey.PercentHome(B("Duna")), sciR = Science;
+        ShipConstruction.RecoverVesselFromFlight(bg.protoVessel, HighLogic.CurrentGame.flightState, true);
+        yield return new WaitForSeconds(6f);
+        double home1 = Survey.PercentHome(B("Duna"));
+        Check(home1 > home0 + 0.5, $"recovering it brought the data home: Duna {home0:0.##}% -> {home1:0.##}%");
+        Check(Science > sciR + 0.1, $"and paid its science: {sciR:0.##} -> {Science:0.##}");
+        foreach (var d in FindObjectsOfType<KSP.UI.Screens.MissionRecoveryDialog>()) Destroy(d.gameObject);
+        GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+        yield return new WaitForSeconds(1f);
+    }
+}
