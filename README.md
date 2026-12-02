@@ -42,10 +42,10 @@ and shares their look.
   science.
 - **What the map shows grows with the %.** At 0% it's only a dark shape, with
   no name, icon or orbit line. From 1% it's a blurry picture, still unnamed. At
-  50% you get its name and orbit line and can target it. With ProgressiveCBMaps
-  installed it sharpens at 30, 50, 70 and 90%. (KSP always draws the planet
-  itself; ProgressiveCBMaps darkens and blurs it. Without ProgressiveCBMaps an
-  unstudied body is drawn in its normal colours, still nameless and untargetable.)
+  50% you get its name and orbit line and can target it. It sharpens at 30, 50,
+  70 and 90% (grey until 50%, colour after). KSP always draws the planet, so
+  Phil's Observatory draws it with a blurred copy of the body's own colour map,
+  or a plain ball of its colour until that map has loaded.
 - **Flying into a body's sphere of influence puts it fully on the map at once.**
   Its science still comes only from telescope data.
 - **Your antenna sets the pace.** A telescope collects 4 to 15 kB/s. Small
@@ -75,11 +75,16 @@ Copy `GameData/PhilsObservatory` into your KSP `GameData` folder.
 
 - **Needs** [Kerbalism](https://github.com/Kerbalism/Kerbalism) 3.x with a
   science config (KerbalismConfig).
-- **Works with** ProgressiveCBMaps (blurry bodies) and RemoteTech.
+- **Works with** RemoteTech, Kopernicus and Parallax Continued. ProgressiveCBMaps
+  isn't needed.
 - **Replaces ResearchBodies: remove it.** While ResearchBodies is installed,
   Phil's Observatory leaves the bodies alone and says so. The PO-1 Spotter keeps
   the TB-75M's part name, so a TB-75M already in flight keeps flying once
-  ResearchBodies is gone; it becomes a PO-1 with no target.
+  ResearchBodies is gone; it becomes a PO-1 with no target. Switch to it once,
+  then choose a target.
+- ResearchBodies contracts still in a save are cleaned up when it loads: an
+  accepted one is withdrawn (no penalty, no refund), finished ones stay in the
+  history.
 - Doesn't need Tarsier Space Technology. Tarsier's own telescopes and their
   picture experiments keep working beside these.
 
@@ -104,8 +109,12 @@ and pays no science. New games start from nothing.
 - Each body has its own Kerbalism experiment, `PhilsObservatory_<body>`, whose
   only subject is the body in space. The plugin scales each one's science at the
   main menu so every body pays the same.
-- What the map shows uses KSP's own body discovery levels and, when installed,
-  ProgressiveCBMaps' detail level, the same way ResearchBodies did.
+- What the map shows uses KSP's own body discovery levels, the same way
+  ResearchBodies did. Under 90% the body's far-away sphere gets a material of
+  Phil's Observatory's own with a blurred copy of its colour map; it's put back
+  every frame if another mod (Parallax, Kopernicus) puts theirs back.
+- When a save loads, before its contracts do, ResearchBodies' contract entries
+  that only ResearchBodies could read are removed.
 
 ## Credits and licences
 

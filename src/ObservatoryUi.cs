@@ -91,7 +91,7 @@ namespace PhilsObservatory
         {
             public string Vessel, Part, Target, Status;
             public double Days, Used, Capacity;
-            public bool Unlimited, Linked;
+            public bool Unlimited, Linked, NeedsVisit;
             public ModuleObservatoryTelescope Module;
             public CelestialBody TargetBody => string.IsNullOrEmpty(Target) ? null : FlightGlobals.GetBodyByName(Target);
             public bool Working => Status == PhilsObservatory.Status.Observing || Status == PhilsObservatory.Status.DriveFull || Status == PhilsObservatory.Status.NoPower;
@@ -121,16 +121,19 @@ namespace PhilsObservatory
                 else if (v.protoVessel != null)
                 {
                     foreach (ProtoPartSnapshot p in v.protoVessel.protoPartSnapshots)
-                        foreach (ProtoPartModuleSnapshot pm in p.modules)
+                    {
+                        var prefab = p.partInfo?.partPrefab?.FindModuleImplementing<ModuleObservatoryTelescope>();
+                        if (prefab == null) continue;
+                        // A ship saved before Phil's Observatory (a ResearchBodies TB-75M, now a PO-1) has no telescope
+                        // data yet: KSP adds it the first time the ship is loaded.
+                        ProtoPartModuleSnapshot pm = p.modules.FirstOrDefault(x => x.moduleName == nameof(ModuleObservatoryTelescope));
+                        list.Add(new Scope
                         {
-                            if (pm.moduleName != nameof(ModuleObservatoryTelescope)) continue;
-                            var prefab = p.partInfo?.partPrefab?.FindModuleImplementing<ModuleObservatoryTelescope>();
-                            list.Add(new Scope
-                            {
-                                Vessel = v.GetDisplayName(), Part = p.partInfo?.title ?? p.partName, Target = pm.moduleValues?.GetValue("target") ?? "",
-                                Status = pm.moduleValues?.GetValue("status") ?? PhilsObservatory.Status.Idle, Days = prefab?.daysAlone ?? 30, Used = used, Capacity = cap, Unlimited = unlimited, Linked = linked
-                            });
-                        }
+                            Vessel = v.GetDisplayName(), Part = p.partInfo?.title ?? p.partName, Target = pm?.moduleValues?.GetValue("target") ?? "",
+                            Status = pm?.moduleValues?.GetValue("status") ?? PhilsObservatory.Status.Idle, Days = prefab.daysAlone, Used = used, Capacity = cap,
+                            Unlimited = unlimited, Linked = linked, NeedsVisit = pm == null
+                        });
+                    }
                 }
             }
             return list;
@@ -431,7 +434,10 @@ namespace PhilsObservatory
             scopeScroll = GUI.BeginScrollView(area, scopeScroll, new Rect(0, 0, area.width - 16, innerH));
             float x = 14, y = 12, w = area.width - 44;
             if (scopes.Count == 0)
+            {
                 GUI.Label(new Rect(x, y, w, 60), "No telescopes in flight yet. The PO-1 Spotter, PO-2 Survey and PO-3 Deep Field telescopes are in the Science parts once you've researched them.", Look.Text);
+                y += 64;
+            }
             foreach (Scope s in scopes)
             {
                 var r = new Rect(x, y, w, rowH);
@@ -441,8 +447,9 @@ namespace PhilsObservatory
                 CelestialBody t = s.TargetBody;
                 double rate = s.Status == Status.Observing ? ObservatoryConfig.SurveyMB / (s.Days * ObservatoryConfig.DaySeconds) * 1000 : 0;
                 string drive = s.Unlimited ? $"Drive {s.Used:0} MB (no limit)" : s.Capacity > 0 ? $"Drive {s.Used:0} / {s.Capacity:0} MB" : "No drive";
-                GUI.Label(new Rect(r.x + 12, r.y + 34, w - 24, 22),
-                    $"Target: {Look.Paint(t == null ? "none" : ObservatoryConfig.Name(t), Look.Ink)}     {rate:0.0} kB/s     {drive}     {s.Days:0.#} days alone", Look.Faint);
+                GUI.Label(new Rect(r.x + 12, r.y + 34, w - 24, 22), s.NeedsVisit
+                    ? "Saved before Phil's Observatory: switch to this ship once, then choose a target."
+                    : $"Target: {Look.Paint(t == null ? "none" : ObservatoryConfig.Name(t), Look.Ink)}     {rate:0.0} kB/s     {drive}     {s.Days:0.#} days alone", Look.Faint);
                 y += rowH + 8;
             }
             GUI.Label(new Rect(x, y + 4, w, 40), "Telescopes keep working on ships you aren't flying: Kerbalism runs them in the background, the same way it runs everything else.", Look.Small);

@@ -1,7 +1,5 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
-using System.Reflection;
 using Contracts;
 using UnityEngine;
 
@@ -12,17 +10,15 @@ namespace PhilsObservatory
     //   1% - 49%  a blurry dot with no name or orbit line (Appearance)
     //   50% +     everything: name, orbit line, targetable (Owned)
     // A known body, or one a ship has visited (entered its sphere of influence), shows everything.
-    // ProgressiveCBMaps, if installed, draws the body blurry or sharp in steps.
+    // BodyLook draws the body itself blurry or sharp in steps.
     // These are KSP's own discovery levels, the same ResearchBodies used.
     public static class Visibility
     {
         public static DiscoveryLevels LevelFor(int shown, bool full) =>
             full || shown >= 50 ? DiscoveryLevels.Owned : shown >= 1 ? DiscoveryLevels.Appearance : DiscoveryLevels.Presence;
 
-        // ProgressiveCBMaps' detail steps: 1 a dark, grey, blurred silhouette ... 6 full detail. Below 1% a
-        // body gets 1, as ResearchBodies did. (Its level 0 was tried, 12-01: it stops blurring but KSP still
-        // draws the sphere, so the body showed in full colour. Switching the sphere's renderer off didn't hide
-        // it either. So a 0% body stays a dark silhouette with no name, icon or orbit line.)
+        // Detail steps (BodyLook): 1 a dark grey blur ... 6 the body as KSP draws it. A 0% body gets 1: KSP always
+        // draws the sphere, so it stays a dark shape with no name, icon or orbit line.
         public static int Detail(int shown, bool full)
         {
             if (full || shown >= 90) return 6;
@@ -40,7 +36,7 @@ namespace PhilsObservatory
                 if (b.DiscoveryInfo != null && b.DiscoveryInfo.Level != level) b.DiscoveryInfo.SetLevel(level);
             }
             catch (Exception e) { Debug.LogWarning(ObservatoryConfig.Log + "Couldn't set " + b.name + "'s discovery level: " + e.Message); }
-            Pcbm.Set(b, Detail(shown, full));
+            BodyLook.Set(b, Detail(shown, full));
             ContractWeight(b, level == DiscoveryLevels.Owned, savedWeights);
         }
 
@@ -53,8 +49,8 @@ namespace PhilsObservatory
             {
                 if (b == null || !ObservatoryConfig.IsManaged(b)) continue;
                 try { if (b.DiscoveryInfo != null && b.DiscoveryInfo.Level != DiscoveryLevels.Owned) b.DiscoveryInfo.SetLevel(DiscoveryLevels.Owned); } catch { }
-                Pcbm.Set(b, 6);
             }
+            BodyLook.ShowAll();
         }
 
         // KSP's own contracts stay off a body until its name is on the map. The weight it had is kept
@@ -83,49 +79,4 @@ namespace PhilsObservatory
         }
     }
 
-    // ProgressiveCBMaps through its public members, by reflection so it stays optional:
-    // VisualMaps.Instance.CBVisualMapsInfo[body].setVisualLevel(n). It ignores a level it already has.
-    static class Pcbm
-    {
-        static bool looked;
-        static FieldInfo instance;
-        static PropertyInfo infos;
-        static MethodInfo setLevel;
-
-        public static bool Present
-        {
-            get { Find(); return instance != null && infos != null && setLevel != null; }
-        }
-
-        static void Find()
-        {
-            if (looked) return;
-            looked = true;
-            foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies)
-            {
-                Type maps = a.assembly.GetType("ProgressiveCBMaps.VisualMaps", false);
-                Type info = a.assembly.GetType("ProgressiveCBMaps.CelestialBodyInfo", false);
-                if (maps == null || info == null) continue;
-                instance = maps.GetField("Instance", BindingFlags.Public | BindingFlags.Static);
-                infos = maps.GetProperty("CBVisualMapsInfo", BindingFlags.Public | BindingFlags.Instance);
-                setLevel = info.GetMethod("setVisualLevel", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(int) }, null);
-                Debug.Log(ObservatoryConfig.Log + "ProgressiveCBMaps " + (instance != null && infos != null && setLevel != null ? "found" : "found, but not its detail call"));
-                return;
-            }
-            Debug.Log(ObservatoryConfig.Log + "ProgressiveCBMaps not installed: bodies won't be drawn blurry");
-        }
-
-        public static void Set(CelestialBody b, int level)
-        {
-            if (!Present) return;
-            try
-            {
-                object maps = instance.GetValue(null);
-                if (maps == null || !(infos.GetValue(maps, null) is IDictionary dict) || !dict.Contains(b)) return;
-                object info = dict[b];
-                if (info != null) setLevel.Invoke(info, new object[] { level });
-            }
-            catch (Exception e) { Debug.LogWarning(ObservatoryConfig.Log + "ProgressiveCBMaps detail for " + b.name + ": " + e.Message); }
-        }
-    }
 }

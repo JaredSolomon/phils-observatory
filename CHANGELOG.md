@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.1 (not released)
+
+From the first play-test.
+
+- Bodies under 90% are now drawn blurry by Phil's Observatory itself, so they
+  stay blurry with Parallax Continued and Kopernicus installed (a 10% Minmus
+  showed sharp). ProgressiveCBMaps isn't needed any more.
+- ResearchBodies contracts left in a save no longer fail with a penalty and an
+  error window: an accepted one is withdrawn (no penalty, no refund), finished
+  ones stay in the history.
+- The Telescopes tab counts a telescope on a ship saved before Phil's Observatory
+  (a ResearchBodies TB-75M, now a PO-1) and says to switch to it once.
+- The Telescopes tab's two texts no longer overlap when no telescope is in flight.
+
 ## 0.1.0 (not released)
 
 First version. Replaces ResearchBodies.

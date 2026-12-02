@@ -1,7 +1,8 @@
 # Runs the Phil's Observatory in-game check (ObsCheck.cs) once on a test install, then puts the install back
 # exactly as it was.
 #   - Refuses to start if KSP is running, if it's pointed at the main install, or if anything it adds already exists.
-#   - Notes every file in the install (size and time) and keeps copies of the files KSP rewrites on a launch.
+#   - Notes every file in the install (size and time) and keeps copies of the files KSP rewrites on a launch,
+#     plus whole copies of PluginData and KSP_x64_Data\Plugins (KSPBurst rebuilds its files there).
 #   - Adds, for this run only: the mods the check needs that the install lacks (copied from the main install,
 #     the files CKAN lists, md5-checked; see -FileList), Phil's Observatory, and the check plugin.
 #   - Launches KSP once and waits for the check to quit it (closes only the KSP it started, after a timeout).
@@ -13,7 +14,8 @@ param(
   [Parameter(Mandatory = $true)][string]$KspRoot,   # the test install (never the main one: the script refuses)
   [string]$MainRoot = 'C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program',
   [Parameter(Mandatory = $true)][string]$FileList,   # tab-separated: module, file (relative to the KSP root), bytes, md5
-  [int]$TimeoutMinutes = 25
+  [int]$TimeoutMinutes = 25,
+  [int]$StartMinutes = 10      # how long the check may take to start (big visual mods load slowly)
 )
 $ErrorActionPreference = 'Stop'
 $K = (Resolve-Path $KspRoot).Path.TrimEnd('\')
@@ -46,6 +48,14 @@ $keptFiles = @($keptFiles | Sort-Object -Unique)
 $keptHash = @{}
 foreach ($f in $keptFiles) { if (Test-Path "$K\$f") { $dst = "$arch\kept\$f"; New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null; Copy-Item "$K\$f" $dst -Force; $keptHash[$f] = (Get-FileHash "$K\$f" -Algorithm MD5).Hash } }
 "Kept $($keptHash.Count) files KSP may rewrite"
+# Folders a mod may empty and rebuild whole: KSPBurst deletes its old cache folder in PluginData and rebuilds its
+# compiled library in KSP_x64_Data\Plugins (run 8, 12-02). Copied whole, every file, and mirrored back after the run.
+$wholeDirs = @(@('PluginData', 'KSP_x64_Data\Plugins') | Where-Object { Test-Path "$K\$_" })
+foreach ($d in $wholeDirs) {
+  robocopy "$K\$d" "$arch\whole\$d" /E /COPY:DAT /DCOPY:T /R:1 /W:1 /NP /NFL /NDL /NJH /NJS | Out-Null
+  if ($LASTEXITCODE -ge 8) { "ABORT: couldn't copy $d whole (robocopy $LASTEXITCODE)"; exit 4 }
+}
+"Copied whole: $($wholeDirs -join ', ')"
 
 try {
   # The mods the check needs, from the main install (read only there), md5-checked.
@@ -77,13 +87,13 @@ try {
 
   $p = Start-Process -FilePath "$K\KSP_x64.exe" -WorkingDirectory $K -PassThru
   $t0 = Get-Date; "Started KSP pid $($p.Id) at $($t0.ToString('HH:mm:ss'))"
-  # Waits for KSP to quit itself. Gives up (closing only this KSP) if the check hasn't started within 10 minutes,
+  # Waits for KSP to quit itself. Gives up (closing only this KSP) if the check hasn't started within StartMinutes,
   # if its results haven't moved for 6, or after the overall limit.
   $res = "$K\ObsCheck\results.log"; $stuck = $null
   while (-not $p.HasExited) {
     Start-Sleep -Seconds 10
     $age = ((Get-Date) - $t0).TotalMinutes
-    if (-not (Test-Path $res)) { if ($age -gt 10) { $stuck = 'the check never started (10 min)' } }
+    if (-not (Test-Path $res)) { if ($age -gt $StartMinutes) { $stuck = "the check never started ($StartMinutes min)" } }
     elseif (((Get-Date) - (Get-Item $res).LastWriteTime).TotalMinutes -gt 6) { $stuck = 'no progress for 6 min' }
     if ($age -gt $TimeoutMinutes) { $stuck = "over $TimeoutMinutes min" }
     if ($stuck) {
@@ -101,20 +111,30 @@ finally {
   # Remove what the run added.
   foreach ($t in $tempTop) { if (Test-Path "$K\$t") { Remove-Item "$K\$t" -Recurse -Force } }
   if ((Test-Path "$K\GameData\REPOSoftTech") -and -not (Get-ChildItem "$K\GameData\REPOSoftTech" -Recurse -File)) { Remove-Item "$K\GameData\REPOSoftTech" -Recurse -Force }
-  # Put back what KSP rewrote, and each kept file's time as it was.
+  # The folders copied whole: mirrored back exactly (files the run added there go, missing or changed ones come back).
+  foreach ($d in $wholeDirs) {
+    robocopy "$arch\whole\$d" "$K\$d" /MIR /COPY:DAT /DCOPY:T /R:1 /W:1 /NP /NFL /NDL /NJH /NJS | Out-Null
+    "Mirrored back whole: $d (robocopy $LASTEXITCODE$(if ($LASTEXITCODE -ge 8) { ', FAILED' }))"
+  }
+  # Put back what KSP rewrote, and each kept file's time as it was. One file failing doesn't stop the rest (run 8).
   $putBack = 0
   foreach ($f in $keptFiles) {
-    if (Test-Path "$arch\kept\$f") {
-      if (-not (Test-Path "$K\$f") -or (Get-FileHash "$K\$f" -Algorithm MD5).Hash -ne $keptHash[$f]) { Copy-Item "$arch\kept\$f" "$K\$f" -Force; $putBack++; "Put back: $f" }
-      if ($before.ContainsKey($f)) { (Get-Item "$K\$f" -Force).LastWriteTimeUtc = [DateTime]::new($before[$f].Time, [DateTimeKind]::Utc) }
-    } elseif (Test-Path "$K\$f") { Remove-Item "$K\$f" -Force }
+    try {
+      if (Test-Path -LiteralPath "$arch\kept\$f") {
+        if (-not (Test-Path -LiteralPath "$K\$f") -or (Get-FileHash -LiteralPath "$K\$f" -Algorithm MD5).Hash -ne $keptHash[$f]) {
+          New-Item -ItemType Directory -Force (Split-Path "$K\$f") | Out-Null
+          Copy-Item -LiteralPath "$arch\kept\$f" "$K\$f" -Force; $putBack++; "Put back: $f"
+        }
+        if ($before.ContainsKey($f)) { (Get-Item -LiteralPath "$K\$f" -Force).LastWriteTimeUtc = [DateTime]::new($before[$f].Time, [DateTimeKind]::Utc) }
+      } elseif (Test-Path -LiteralPath "$K\$f") { Remove-Item -LiteralPath "$K\$f" -Force }
+    } catch { "COULDN'T PUT BACK $f : $($_.Exception.Message)" }
   }
   $kbad = @($keptHash.Keys | Where-Object { -not (Test-Path "$K\$_") -or (Get-FileHash "$K\$_" -Algorithm MD5).Hash -ne $keptHash[$_] })
   "Rewritten files put back: $($keptHash.Count); md5 mismatches: " + $(if ($kbad) { $kbad -join ', ' } else { 'none' })
   # Any other file that's new is the run's: remove it. Any other change is reported.
   $after = Snapshot
   $new = @($after | Where-Object { -not $before.ContainsKey($_.Path) })
-  foreach ($n in $new) { "Removing new file: $($n.Path)"; Remove-Item "$K\$($n.Path)" -Force }
+  foreach ($n in $new) { "Removing new file: $($n.Path)"; try { Remove-Item -LiteralPath "$K\$($n.Path)" -Force } catch { "COULDN'T REMOVE $($n.Path) : $($_.Exception.Message)" } }
   $changed = @($after | Where-Object { $before.ContainsKey($_.Path) -and -not $keptHash.ContainsKey($_.Path) -and ($before[$_.Path].Len -ne $_.Len -or $before[$_.Path].Time -ne $_.Time) })
   $afterPaths = @{}; foreach ($a in $after) { $afterPaths[$a.Path] = 1 }
   $missing = @($before.Keys | Where-Object { -not $afterPaths.ContainsKey($_) })
@@ -123,8 +143,8 @@ finally {
   # Folders the run made (saves, thumbs and the like), now empty.
   Get-ChildItem $K -Recurse -Directory -Force | Sort-Object { $_.FullName.Length } -Descending | ForEach-Object {
     $rel = $_.FullName.Substring($K.Length + 1)
-    if (-not $dirsBefore.ContainsKey($rel) -and -not (Get-ChildItem $_.FullName -Force)) { "Removing new empty folder: $rel"; Remove-Item $_.FullName -Force } }
-  $dirsGone = @($dirsBefore.Keys | Where-Object { -not (Test-Path "$K\$_") })
+    if (-not $dirsBefore.ContainsKey($rel) -and -not (Get-ChildItem -LiteralPath $_.FullName -Force)) { "Removing new empty folder: $rel"; Remove-Item -LiteralPath $_.FullName -Force } }
+  $dirsGone = @($dirsBefore.Keys | Where-Object { -not (Test-Path -LiteralPath "$K\$_") })
   "Folders missing: " + $(if ($dirsGone) { $dirsGone -join ', ' } else { 'none' })
   "Saves now: " + ((Get-ChildItem "$K\saves" -Directory | ForEach-Object Name) -join ', ')
   "KSP running: " + [bool](Get-Process KSP_x64 -ErrorAction SilentlyContinue)

@@ -87,6 +87,10 @@ namespace PhilsObservatory
             if (Instance == this) Instance = null;
         }
 
+        // Other mods put their own material back on a body (Parallax at each scene start, Kopernicus when it loads a
+        // texture): ours goes back on the same frame.
+        void LateUpdate() => BodyLook.Keep();
+
         // Leaving the game: every body back as KSP shows it, for the main menu and whatever save comes next.
         // (An instance method: KSP's GameEvents need an object behind each handler.)
         void OnSceneRequested(GameScenes to)

@@ -12,6 +12,11 @@
 //   Flight     a second PO-1, flown: Ike refused (locked), Duna accepted from the picker, it observes
 //              and uses power while loaded and under warp; the window and map view (screenshots);
 //              moved into Minmus's sphere of influence, Minmus shows fully.
+//   Looks      (run 7) bodies under 90% drawn with Phil's Observatory's own blurred material, also over
+//              Parallax's, after a scene change and up close; the empty Telescopes tab; a ship saved before
+//              Phil's Observatory (TB-75M with no telescope data) counted.
+//   Contracts  (run 7) ResearchBodies contracts planted in the save (one accepted with a 75,000 penalty, one
+//              finished), the save loaded with Contract Configurator: withdrawn, no error, no penalty.
 // Output: <KSP>/ObsCheck/results.log and *.png. Ends with [OBS-CHECK-DONE] and quits KSP.
 using System;
 using System.Collections;
@@ -31,6 +36,7 @@ public class ObsCheck : MonoBehaviour
     StreamWriter log;
     int pass, fail;
     readonly List<string> errors = new List<string>();
+    readonly List<string> penalties = new List<string>();
 
     void Start()
     {
@@ -43,6 +49,7 @@ public class ObsCheck : MonoBehaviour
 
     void OnLog(string cond, string stack, LogType type)
     {
+        if (cond != null && cond.Contains("Penalizing")) penalties.Add("[" + HighLogic.LoadedScene + "] " + cond);
         if (type != LogType.Exception && type != LogType.Error) return;
         string first = string.IsNullOrEmpty(stack) ? "" : "  @ " + string.Join(" | ", stack.Split('\n').Take(3).Select(l => l.Trim()).ToArray());
         errors.Add("[" + HighLogic.LoadedScene + "] " + type + ": " + cond + first);
@@ -92,30 +99,23 @@ public class ObsCheck : MonoBehaviour
     static CelestialBody B(string n) => FlightGlobals.GetBodyByName(n);
     static double Science => ResearchAndDevelopment.Instance != null ? ResearchAndDevelopment.Instance.Science : double.NaN;
 
-    static int PcbmLevel(CelestialBody b)
-    {
-        foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies)
-        {
-            Type maps = a.assembly.GetType("ProgressiveCBMaps.VisualMaps", false);
-            if (maps == null) continue;
-            object inst = maps.GetField("Instance", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
-            var dict = inst == null ? null : maps.GetProperty("CBVisualMapsInfo")?.GetValue(inst, null) as System.Collections.IDictionary;
-            if (dict == null || !dict.Contains(b)) return -2;
-            object info = dict[b];
-            FieldInfo f = info.GetType().GetField("currentDetailLevel", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-            return f != null ? (int)f.GetValue(info) : -3;
-        }
-        return -1;   // not installed
-    }
+    // The step Phil's Observatory draws a body at (6 = the body's own material), as text for the log.
+    static int Step(CelestialBody b) => BodyLook.DrawnStep(b);
+    string Looks(params string[] names) => string.Join("; ", names.Select(n => n + " " + BodyLook.Info(B(n))).ToArray());
 
     // A one-part ship (the PO-1 is a whole probe) in a circular orbit, with a huge battery so power isn't the question.
     // ahead: metres further along the same orbit (for parking parts beside another ship).
-    Vessel Spawn(string name, CelestialBody body, double alt, string target, string partName = "TrackBodiesTelescope", double ahead = 0)
+    // oldShip: saved as if before Phil's Observatory (a ResearchBodies TB-75M): no telescope data in the save.
+    Vessel Spawn(string name, CelestialBody body, double alt, string target, string partName = "TrackBodiesTelescope", double ahead = 0, bool oldShip = false)
     {
         uint id = ShipConstruction.GetUniqueFlightID(HighLogic.CurrentGame.flightState);
         ConfigNode part = ProtoVessel.CreatePartNode(partName, id);
-        foreach (ConfigNode m in part.GetNodes("MODULE"))
-            if (m.GetValue("name") == nameof(ModuleObservatoryTelescope)) m.SetValue("target", target ?? "", true);
+        foreach (ConfigNode m in part.GetNodes("MODULE").ToArray())
+        {
+            if (m.GetValue("name") != nameof(ModuleObservatoryTelescope)) continue;
+            if (oldShip) part.RemoveNode(m);
+            else m.SetValue("target", target ?? "", true);
+        }
         foreach (ConfigNode r in part.GetNodes("RESOURCE"))
             if (r.GetValue("name") == "ElectricCharge") { r.SetValue("amount", "1000000", true); r.SetValue("maxAmount", "1000000", true); }
         var orbit = new Orbit(0, 0, body.Radius + alt, 0, 0, ahead / (body.Radius + alt), Planetarium.GetUniversalTime(), body);
@@ -162,6 +162,18 @@ public class ObsCheck : MonoBehaviour
         yield return Shot(shot);
     }
 
+    // The map camera's target from four sides (one of them shows the sunlit side).
+    IEnumerator FourSides(string shot)
+    {
+        for (int h = 0; h < 4; h++)
+        {
+            PlanetariumCamera.fetch.camHdg = h * 1.5708f;
+            PlanetariumCamera.fetch.camPitch = 0.3f;
+            yield return new WaitForSeconds(1.5f);
+            yield return Shot(shot + h);
+        }
+    }
+
     IEnumerator Warp(int index, float seconds)
     {
         double ut0 = Planetarium.GetUniversalTime();
@@ -185,6 +197,14 @@ public class ObsCheck : MonoBehaviour
             Check(exp != null && Math.Abs(exp.scienceCap * mult - 100) < 0.01 && Math.Abs(exp.baseValue * exp.dataScale - 5000) < 1,
                 $"{b.name}: cap {exp?.scienceCap:0.###} x body {mult} = {exp?.scienceCap * mult:0.##} science, file {exp?.baseValue * exp?.dataScale:0} MB");
         }
+
+        // Parallax installed for the run but not running means the planets didn't build (run 7): stop, rather than
+        // test a broken game.
+        bool parallax = Directory.Exists(Path.Combine(KSPUtil.ApplicationRootPath, "GameData", "ParallaxContinued"));
+        bool parallaxLoaded = AssemblyLoader.loadedAssemblies.Any(a => a.name == "Parallax");
+        int bodies = FlightGlobals.Bodies?.Count ?? 0;
+        W($"Parallax installed {parallax}, loaded {parallaxLoaded}; {bodies} bodies");
+        if (parallax && (!parallaxLoaded || bodies != 17)) { Check(false, "planets built with Parallax: no, STOPPING the check"); yield break; }
 
         // ---- Career, Space Center ----
         GameParameters gp = GameParameters.GetDefaultParameters(Game.Modes.CAREER, GameParameters.Preset.Normal);
@@ -222,9 +242,24 @@ public class ObsCheck : MonoBehaviour
             $"unstudied bodies hidden: Minmus {B("Minmus").DiscoveryInfo.Level}, Jool {B("Jool").DiscoveryInfo.Level}");
         Check(B("Kerbin").DiscoveryInfo.Level == DiscoveryLevels.Owned && B("Mun").DiscoveryInfo.Level == DiscoveryLevels.Owned,
             $"known bodies shown: Kerbin {B("Kerbin").DiscoveryInfo.Level}, Mun {B("Mun").DiscoveryInfo.Level}");
-        W($"ProgressiveCBMaps detail now: Minmus {PcbmLevel(B("Minmus"))}, Kerbin {PcbmLevel(B("Kerbin"))} (-1 = not installed)");
+        W("Drawn now: " + Looks("Minmus", "Eve", "Kerbin"));
+        Check(Step(B("Minmus")) == 1 && Step(B("Eve")) == 1 && Step(B("Kerbin")) == 6, $"0% bodies drawn dark (step 1) by us, Kerbin by KSP: Minmus {Step(B("Minmus"))}, Eve {Step(B("Eve"))}, Kerbin {Step(B("Kerbin"))}");
         if (ContractSystem.ContractWeights != null)
             Check(ContractSystem.ContractWeights.TryGetValue("Minmus", out int wm) && wm == 0, "KSP contracts kept off hidden Minmus (weight 0)");
+
+        // The Telescopes tab with none in flight: its two texts one under the other (play-test 12-02: drawn on top of each other).
+        ObservatoryUi.Instance?.SetWindow(true);
+        ObservatoryUi.ShowTab(1);
+        yield return new WaitForSeconds(3f);
+        yield return Shot("ksc-telescopes-empty");
+        // A ship saved before Phil's Observatory: a TB-75M (now a PO-1) with no telescope data. Counted, with a note.
+        Spawn("zz Obs Old TB-75M", B("Kerbin"), 900000, "", oldShip: true);
+        yield return new WaitForSeconds(3f);
+        ObservatoryUi.Scope old = ObservatoryUi.Gather().FirstOrDefault(x => x.Vessel == "zz Obs Old TB-75M");
+        Check(old != null && old.NeedsVisit && old.Status == Status.Idle, $"old TB-75M ship counted in the Telescopes tab: {(old == null ? "missing" : old.Part + ", needs a visit " + old.NeedsVisit + ", " + old.Status)}");
+        yield return Shot("ksc-telescopes-old-tb75m");
+        ObservatoryUi.ShowTab(0);
+        ObservatoryUi.Instance?.SetWindow(false);
 
         // Marked home with no science paid: Minmus 10% (as a ResearchBodies save would start), Duna 55%.
         double sci0 = Science;
@@ -236,8 +271,9 @@ public class ObsCheck : MonoBehaviour
         Check(Math.Abs(Science - sci0) < 0.01, $"no science paid for it: {sci0:0.##} -> {Science:0.##}");
         Check(B("Minmus").DiscoveryInfo.Level == DiscoveryLevels.Appearance, "Minmus at 10%: a blurry dot (Appearance): " + B("Minmus").DiscoveryInfo.Level);
         Check(B("Duna").DiscoveryInfo.Level == DiscoveryLevels.Owned, "Duna at 55%: name, orbit, targetable (Owned): " + B("Duna").DiscoveryInfo.Level);
-        int pm = PcbmLevel(B("Minmus")), pd = PcbmLevel(B("Duna"));
-        if (pm != -1) Check(pm == 2 && pd == 4, $"ProgressiveCBMaps detail: Minmus {pm} (want 2), Duna {pd} (want 4)");
+        W("Drawn now: " + Looks("Minmus", "Duna", "Eve", "Jool"));
+        Check(Step(B("Minmus")) == 2 && Step(B("Duna")) == 4 && Step(B("Eve")) == 1 && Step(B("Jool")) == 1,
+            $"drawn by us: Minmus (10%) step {Step(B("Minmus"))} (want 2), Duna (55%) {Step(B("Duna"))} (want 4), Eve and Jool (0%) {Step(B("Eve"))}, {Step(B("Jool"))} (want 1)");
         if (ContractSystem.ContractWeights != null)
             Check(ContractSystem.ContractWeights.TryGetValue("Duna", out int wd) && wd > 0, "Duna's contract weight given back at 50%: " + wd);
 
@@ -263,6 +299,16 @@ public class ObsCheck : MonoBehaviour
         float t0 = Time.realtimeSinceStartup;
         while ((FlightGlobals.ActiveVessel == null || FlightGlobals.ActiveVessel.packed) && Time.realtimeSinceStartup - t0 < 30) yield return new WaitForSeconds(0.5f);
         Vessel v = FlightGlobals.ActiveVessel;
+        // Parallax puts its own material back on each body at the start of the flight scene: ours must be back.
+        W("Drawn in flight: " + Looks("Minmus", "Duna", "Eve"));
+        if (parallax)
+        {
+            // Parallax sets its own planet material at the start of the flight scene; we must have drawn over it.
+            bool px = BodyLook.OwnShader(B("Minmus")).Contains("Parallax");
+            Check(px, "Minmus's own material in flight is Parallax's (as on main): '" + BodyLook.OwnShader(B("Minmus")) + "'" + (px ? "" : "; STOPPING the check"));
+            if (!px) yield break;
+        }
+        Check(Step(B("Minmus")) == 2 && Step(B("Duna")) == 4 && Step(B("Eve")) == 1, $"after the scene change still drawn by us: Minmus {Step(B("Minmus"))}, Duna {Step(B("Duna"))}, Eve {Step(B("Eve"))}");
         ModuleObservatoryTelescope m = v?.FindPartModuleImplementing<ModuleObservatoryTelescope>();
         Check(m != null, "flying the PO-1: telescope module present on " + v?.vesselName);
         if (m == null) yield break;
@@ -347,14 +393,48 @@ public class ObsCheck : MonoBehaviour
             MapObject kerbin = PlanetariumCamera.fetch.targets.FirstOrDefault(t => t != null && t.celestialBody == B("Kerbin"));
             if (kerbin != null) { PlanetariumCamera.fetch.SetTarget(kerbin); PlanetariumCamera.fetch.SetDistance(1.2e5f); yield return new WaitForSeconds(2f); yield return Shot("map-kerbin-minmus"); }
 
-            // The bodies themselves. Eve and Jool at 0%: ProgressiveCBMaps level 1, a dark blurred silhouette
-            // (KSP still draws the sphere; see Visibility.Detail). Minmus (10%) level 2, Duna (55%) level 4.
+            // The bodies themselves, up close: Eve and Jool at 0% a dark grey blur, Minmus (10%) a grey blur,
+            // Duna (55%) a blurred colour picture. Close enough that Parallax loads its colour maps, which we copy.
             CelestialBody eve = B("Eve"), jool = B("Jool");
-            Check(PcbmLevel(eve) == 1 && PcbmLevel(jool) == 1, $"0% bodies a dark silhouette (ProgressiveCBMaps level 1): Eve {PcbmLevel(eve)}, Jool {PcbmLevel(jool)}");
-            Check(PcbmLevel(B("Minmus")) == 2 && PcbmLevel(B("Duna")) == 4, $"studied bodies sharper: Minmus (10%) level {PcbmLevel(B("Minmus"))}, Duna (55%) level {PcbmLevel(B("Duna"))}");
             yield return MapAt(sun, sun, 3.2e7f, "map-inner-planets-0pct");
             yield return MapAt(eve, sun, 2000f, "map-near-eve-0pct");
             yield return MapAt(jool, sun, 1.5e4f, "map-near-jool-0pct");
+            yield return MapAt(B("Minmus"), sun, 60f, "map-near-minmus-10pct-close");
+            yield return new WaitForSeconds(3f);
+            yield return MapAt(B("Minmus"), sun, 200f, "map-near-minmus-10pct");
+            yield return FourSides("map-near-minmus-10pct-side");
+            yield return MapAt(B("Duna"), sun, 500f, "map-near-duna-55pct-close");
+            yield return new WaitForSeconds(3f);
+            yield return MapAt(B("Duna"), sun, 1200f, "map-near-duna-55pct");
+            W("Drawn up close: " + Looks("Minmus", "Duna", "Eve", "Jool"));
+            Check(Step(eve) == 1 && Step(jool) == 1 && Step(B("Minmus")) == 2 && Step(B("Duna")) == 4,
+                $"up close still drawn by us: Eve {Step(eve)}, Jool {Step(jool)}, Minmus {Step(B("Minmus"))}, Duna {Step(B("Duna"))}");
+            Check(BodyLook.FromMap(B("Minmus")) && BodyLook.FromMap(B("Duna")), $"blurred from the bodies' own colour maps: Minmus {BodyLook.FromMap(B("Minmus"))}, Duna {BodyLook.FromMap(B("Duna"))}");
+
+            // What keeping our material in place costs. The frame check alone, 10,000 times: time and memory.
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            long mem0 = GC.GetTotalMemory(false);
+            for (int k = 0; k < 10000; k++) BodyLook.Keep();
+            sw.Stop();
+            long mem1 = GC.GetTotalMemory(false);
+            double us = sw.Elapsed.TotalMilliseconds * 1000 / 10000;
+            Check(us < 50 && mem1 - mem0 < 65536, $"frame check: {us:0.0} microseconds a frame, managed memory {mem1 - mem0:+0;-0} bytes over 10,000 runs");
+            // Frame times in map view (the inner planets, Moho, Eve and Minmus hidden): with our drawing, then
+            // with every body back to KSP's and the frame check off.
+            PlanetariumCamera.fetch.SetTarget(sun);
+            PlanetariumCamera.fetch.SetDistance(3.2e7f);
+            yield return new WaitForSeconds(2f);
+            double withMs = 0, withoutMs = 0;
+            for (int k = 0; k < 300; k++) { yield return null; withMs += Time.unscaledDeltaTime * 1000; }
+            BodyLook.ShowAll();
+            BodyLook.Paused = true;
+            yield return new WaitForSeconds(2f);
+            for (int k = 0; k < 300; k++) { yield return null; withoutMs += Time.unscaledDeltaTime * 1000; }
+            BodyLook.Paused = false;
+            ObservatoryScenario.Instance?.Refresh();
+            W($"Map view frame time over 300 frames: {withMs / 300:0.00} ms with Phil's Observatory drawing, {withoutMs / 300:0.00} ms without");
+            yield return new WaitForSeconds(1f);
+            Check(Step(B("Minmus")) == 2 && Step(eve) == 1, $"drawn by us again after the comparison: Minmus {Step(B("Minmus"))}, Eve {Step(eve)}");
             PlanetariumCamera.fetch.SetTarget(FlightGlobals.ActiveVessel.mapObject);
         }
 
@@ -365,8 +445,13 @@ public class ObsCheck : MonoBehaviour
         yield return new WaitForSeconds(6f);
         Check(ObservatoryScenario.Instance.Visited.Contains("Minmus"), "entering Minmus's sphere of influence counts as a visit");
         Check(minmus.DiscoveryInfo.Level == DiscoveryLevels.Owned, "visited Minmus fully on the map: " + minmus.DiscoveryInfo.Level);
-        if (PcbmLevel(minmus) != -1) Check(PcbmLevel(minmus) == 6, "visited Minmus full detail: " + PcbmLevel(minmus));
+        Check(Step(minmus) == 6, "visited Minmus back to its own material: " + BodyLook.Info(minmus));
         yield return Shot("map-at-minmus");
+        PlanetariumCamera.fetch.SetTarget(minmus.MapObject);
+        PlanetariumCamera.fetch.SetDistance(200f);
+        yield return new WaitForSeconds(3f);
+        yield return Shot("map-near-minmus-visited");
+        yield return FourSides("map-near-minmus-visited-side");
         MapView.ExitMapView();
         W($"Flown telescope before leaving it: target {m.target}, drives {DriveUsed(v):0.###} of {DriveCap(v):0.#} MB");
 
@@ -405,5 +490,70 @@ public class ObsCheck : MonoBehaviour
         foreach (var d in FindObjectsOfType<KSP.UI.Screens.MissionRecoveryDialog>()) Destroy(d.gameObject);
         GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
         yield return new WaitForSeconds(1f);
+
+        // ---- ResearchBodies contracts left in a save (play-test 12-02: Contract Configurator's error, -75,000) ----
+        // Planted in the save file, copying a real contract's format: one accepted with a 75,000 failure penalty,
+        // one finished. Then the save is loaded again, as after removing ResearchBodies mid-career.
+        bool cc = AssemblyLoader.loadedAssemblies.Any(a => a.name == "ContractConfigurator");
+        W("Contract Configurator installed: " + cc);
+        string file = Path.Combine(KSPUtil.ApplicationRootPath, "saves", SaveName, "persistent.sfs");
+        ConfigNode root = ConfigNode.Load(file);
+        ConfigNode list = root?.GetNode("GAME")?.GetNodes("SCENARIO").FirstOrDefault(n => n.GetValue("name") == "ContractSystem")?.GetNode("CONTRACTS");
+        ConfigNode template = list?.GetNodes("CONTRACT").FirstOrDefault() ?? list?.GetNodes("CONTRACT_FINISHED").FirstOrDefault();
+        Check(template != null, "a contract in the save to copy the format from: " + template?.GetValue("type"));
+        if (template == null) yield break;
+        Guid active = Guid.NewGuid(), done = Guid.NewGuid();
+        list.AddNode(RbContract(template, "CONTRACT", active, "Active", "RB_TelescopeResearchBody", "ResearchBodies.RBResearchBodiesBehaviour"));
+        list.AddNode(RbContract(template, "CONTRACT_FINISHED", done, "Completed", "RB_SearchSkies", "ResearchBodies.RBSearchSkiesBehaviour"));
+        root.Save(file);
+        double f0 = Funding.Instance != null ? Funding.Instance.Funds : double.NaN;
+        int e0 = errors.Count, p0 = penalties.Count;
+        W($"Planted 2 ResearchBodies contracts ({active}, {done}); funds {f0:0}. Loading the save again.");
+        ObservatoryScenario before = ObservatoryScenario.Instance;
+        Game lg = GamePersistence.LoadGame("persistent", SaveName, true, false);
+        HighLogic.CurrentGame = lg;
+        HighLogic.SaveFolder = SaveName;
+        lg.startScene = GameScenes.SPACECENTER;
+        lg.Start();
+        float tl = Time.realtimeSinceStartup;
+        while ((ObservatoryScenario.Instance == null || ObservatoryScenario.Instance == before || HighLogic.LoadedScene != GameScenes.SPACECENTER) && Time.realtimeSinceStartup - tl < 120)
+            yield return new WaitForSeconds(0.5f);
+        yield return new WaitForSeconds(6f);
+        W($"Save loaded again after {Time.realtimeSinceStartup - tl:0}s");
+        ContractSystem csys = ContractSystem.Instance;
+        IEnumerable<Contract> all = csys == null ? Enumerable.Empty<Contract>() : csys.Contracts.Concat(csys.ContractsFinished);
+        Contract ca = all.FirstOrDefault(c => c.ContractGuid == active), cd = all.FirstOrDefault(c => c.ContractGuid == done);
+        W($"Accepted one: {(ca == null ? "not in the contract lists" : ca.ContractState + " (" + ca.GetType().Name + ")")}; finished one: {(cd == null ? "not in the lists" : cd.ContractState.ToString())}");
+        // Contract Configurator withdraws it on load; KSP then keeps no record of it (run 9): gone is fine, active or failed isn't.
+        Check(ca == null || ca.ContractState == Contract.State.Withdrawn, "accepted ResearchBodies contract withdrawn: " + (ca == null ? "gone from the contract lists" : ca.ContractState.ToString()));
+        Check(cd == null || cd.ContractState == Contract.State.Completed, "finished one left as it was: " + cd?.ContractState);
+        double f1 = Funding.Instance != null ? Funding.Instance.Funds : double.NaN;
+        Check(Math.Abs(f1 - f0) < 1, $"no penalty: funds {f0:0} -> {f1:0}");
+        var newErrors = errors.Skip(e0).ToList();
+        Check(!newErrors.Any(x => x.Contains("ContractBehaviour") || x.Contains("ContractRequirement") || x.Contains("Error loading contract")),
+            "no Contract Configurator load error: " + (newErrors.FirstOrDefault(x => x.Contains("ontract")) ?? "none"));
+        Check(penalties.Count == p0, "no 'Penalizing' line: " + (penalties.Skip(p0).FirstOrDefault() ?? "none"));
+        yield return Shot("ksc-after-rb-contracts");
+    }
+
+    // A ResearchBodies contract as Contract Configurator saves one, on a real contract's format.
+    static ConfigNode RbContract(ConfigNode template, string nodeName, Guid id, string state, string subtype, string behaviour)
+    {
+        ConfigNode c = template.CreateCopy();
+        c.name = nodeName;
+        c.SetValue("guid", id.ToString(), true);
+        c.SetValue("type", "ConfiguredContract", true);
+        c.SetValue("state", state, true);
+        string[] v = (c.GetValue("values") ?? "").Split(',');
+        if (v.Length >= 5) { v[2] = "0"; v[4] = "75000"; c.SetValue("values", string.Join(",", v), true); }   // advance 0, failure 75,000
+        c.RemoveNodes("PARAM");
+        c.SetValue("subtype", subtype, true);
+        c.SetValue("title", "Research a Celestial Body with a Telescope (planted by the check)", true);
+        ConfigNode b = c.AddNode("BEHAVIOUR");
+        b.AddValue("name", "RBResearchBodyBehaviourRB");
+        b.AddValue("type", behaviour);
+        // No REQUIREMENT nodes: Contract Configurator 2.14 never writes them (its save skips an empty node), and on
+        // load it can't take any (its requirement list doesn't exist yet: run 8 planted some and got its own error).
+        return c;
     }
 }
