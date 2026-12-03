@@ -92,6 +92,9 @@ namespace PhilsObservatory
             public string Vessel, Part, Target, Status;
             public double Days, Used, Capacity;
             public bool Unlimited, Linked, NeedsVisit;
+            public double LinkRate;   // the ship's link to KSC, MB/s (Kerbalism's figure)
+            public double SendRate;   // of the target's survey, being sent now, MB/s
+            public double Waiting;    // of the target's survey, on the ship's drives, MB
             public ModuleObservatoryTelescope Module;
             public CelestialBody TargetBody => string.IsNullOrEmpty(Target) ? null : FlightGlobals.GetBodyByName(Target);
             public bool Working => Status == PhilsObservatory.Status.Observing || Status == PhilsObservatory.Status.DriveFull || Status == PhilsObservatory.Status.NoPower;
@@ -101,18 +104,34 @@ namespace PhilsObservatory
         {
             var list = new List<Scope>();
             if (FlightGlobals.Vessels == null) return list;
+            var sending = new Dictionary<KERBALISM.SubjectData, double>();
+            var waiting = new Dictionary<KERBALISM.SubjectData, double>();
             foreach (Vessel v in FlightGlobals.Vessels)
             {
                 if (v == null) continue;
-                double used = 0, cap = 0;
+                double used = 0, cap = 0, linkRate = 0;
                 bool unlimited = false, linked = false;
+                sending.Clear(); waiting.Clear();
                 try
                 {
                     // Kerbalism counts a drive below 0 as unlimited (and its free space as the largest number there is).
-                    foreach (KERBALISM.Drive d in KERBALISM.Drive.GetDrives(v, true)) { used += d.FilesSize(); if (d.dataCapacity < 0) unlimited = true; else cap += d.dataCapacity; }
+                    // Each file on a drive carries the rate Kerbalism is sending it at now.
+                    foreach (KERBALISM.Drive d in KERBALISM.Drive.GetDrives(v, true))
+                    {
+                        used += d.FilesSize();
+                        if (d.dataCapacity < 0) unlimited = true; else cap += d.dataCapacity;
+                        foreach (KERBALISM.File f in d.files.Values)
+                        {
+                            if (f?.subjectData == null) continue;
+                            sending.TryGetValue(f.subjectData, out double sr); sending[f.subjectData] = sr + f.transmitRate;
+                            waiting.TryGetValue(f.subjectData, out double wt); waiting[f.subjectData] = wt + f.size;
+                        }
+                    }
                     linked = KERBALISM.API.VesselConnectionLinked(v);
+                    linkRate = linked ? KERBALISM.API.VesselConnectionRate(v) : 0;
                 }
                 catch { }
+                int first = list.Count;
                 if (v.loaded)
                 {
                     foreach (ModuleObservatoryTelescope m in v.FindPartModulesImplementing<ModuleObservatoryTelescope>())
@@ -134,6 +153,15 @@ namespace PhilsObservatory
                             Unlimited = unlimited, Linked = linked, NeedsVisit = pm == null
                         });
                     }
+                }
+                for (int i = first; i < list.Count; i++)
+                {
+                    Scope s = list[i];
+                    s.LinkRate = linkRate;
+                    KERBALISM.SubjectData subject = Survey.Subject(s.TargetBody);
+                    if (subject == null) continue;
+                    sending.TryGetValue(subject, out s.SendRate);
+                    waiting.TryGetValue(subject, out s.Waiting);
                 }
             }
             return list;
@@ -380,7 +408,7 @@ namespace PhilsObservatory
                 List<Scope> working = on.Where(s => s.Working).ToList();
                 double rate = PercentPerDay(working);
                 if (rate > 0 && shown < 100)
-                    GUI.Label(new Rect(x, y, w - 30, 40), $"Together they survey {ObservatoryConfig.Name(b)} in {Days(100 / rate)} days. <b>{Look.Paint("About " + Days((100 - pct) / rate) + " days left", Look.Ink)}</b> if their antennas keep up.", Look.Faint);
+                    GUI.Label(new Rect(x, y, w - 30, 40), $"Together they survey {ObservatoryConfig.Name(b)} in {Days(100 / rate)} days. <b>{Look.Paint("About " + Days((100 - pct) / rate) + " days left", Look.Ink)}</b> at their pace; the antennas are usually slower.", Look.Faint);
                 y += 42;
             }
 
@@ -412,7 +440,7 @@ namespace PhilsObservatory
             switch (code)
             {
                 case Status.Observing: text = linked ? "Observing · sending home" : "Observing · storing (no link)"; break;
-                case Status.DriveFull: text = "Drive full · waiting for the antenna"; break;
+                case Status.DriveFull: text = "Ship's drives full · waiting to send"; break;
                 case Status.NoPower: text = "No power"; break;
                 case Status.NotSpace: text = "Needs to be in space"; break;
                 case Status.Collected: text = "All data collected"; break;
@@ -430,7 +458,7 @@ namespace PhilsObservatory
 
         void Telescopes(Rect area)
         {
-            float rowH = 62, innerH = Math.Max(area.height, 20 + scopes.Count * (rowH + 8) + 60);
+            float rowH = 84, innerH = Math.Max(area.height, 20 + scopes.Count * (rowH + 8) + 60);
             scopeScroll = GUI.BeginScrollView(area, scopeScroll, new Rect(0, 0, area.width - 16, innerH));
             float x = 14, y = 12, w = area.width - 44;
             if (scopes.Count == 0)
@@ -446,14 +474,33 @@ namespace PhilsObservatory
                 StatusChip(r.xMax - 10, r.y + 8, s.Status, s.TargetBody, true, s.Linked);
                 CelestialBody t = s.TargetBody;
                 double rate = s.Status == Status.Observing ? ObservatoryConfig.SurveyMB / (s.Days * ObservatoryConfig.DaySeconds) * 1000 : 0;
-                string drive = s.Unlimited ? $"Drive {s.Used:0} MB (no limit)" : s.Capacity > 0 ? $"Drive {s.Used:0} / {s.Capacity:0} MB" : "No drive";
+                string drive = s.Unlimited ? $"Ship's drives {s.Used:0} MB (no limit)" : s.Capacity > 0 ? $"Ship's drives {s.Used:N0} / {s.Capacity:N0} MB" : "No drive";
+                string target = t == null ? "none" : $"{ObservatoryConfig.Name(t)} · {Math.Floor(Survey.PercentHome(t) * 10) / 10:0.0}% at KSC";
                 GUI.Label(new Rect(r.x + 12, r.y + 34, w - 24, 22), s.NeedsVisit
                     ? "Saved before Phil's Observatory: switch to this ship once, then choose a target."
-                    : $"Target: {Look.Paint(t == null ? "none" : ObservatoryConfig.Name(t), Look.Ink)}     {rate:0.0} kB/s     {drive}     {s.Days:0.#} days alone", Look.Faint);
+                    : $"Target: {Look.Paint(target, Look.Ink)}     Collecting {rate:0.0} kB/s     {drive}", Look.Faint);
+                if (!s.NeedsVisit && t != null)
+                    GUI.Label(new Rect(r.x + 12, r.y + 56, w - 24, 22), LinkLine(s), Look.Faint);
                 y += rowH + 8;
             }
             GUI.Label(new Rect(x, y + 4, w, 40), "Telescopes keep working on ships you aren't flying: Kerbalism runs them in the background, the same way it runs everything else.", Look.Small);
             GUI.EndScrollView();
+        }
+
+        // What's going home for this telescope's target, in Kerbalism's own figures.
+        public static string LinkLine(Scope s)
+        {
+            if (!s.Linked) return $"No link to KSC: the survey waits on the ship's drives ({s.Waiting:N0} MB waiting).";
+            if (s.SendRate > 1e-9) return $"Sending {Look.Paint(Kbps(s.SendRate), Look.Ink)} home (link {Kbps(s.LinkRate)}), {s.Waiting:N0} MB waiting.";
+            if (s.Waiting > 1e-3) return $"Link {Kbps(s.LinkRate)}: sending other data first, {s.Waiting:N0} MB of the survey waiting.";
+            return $"Link {Kbps(s.LinkRate)}: nothing of the survey waiting to send.";
+        }
+
+        // Kerbalism's rates are MB/s; its sizes go up in 1000s.
+        public static string Kbps(double mbPerSecond)
+        {
+            double kb = mbPerSecond * 1000;
+            return (kb < 10 ? kb.ToString("0.00") : kb.ToString("0.0")) + " kB/s";
         }
 
         // ---- How it works tab ----------------------------------------------------------------------
@@ -461,14 +508,15 @@ namespace PhilsObservatory
         static readonly string[] rules =
         {
             "<b>Pick a target in the telescope's right-click menu.</b> There's no aiming and no button to press after that.",
-            "<b>A telescope observes whenever it's in space with power and room on its drive,</b> even while you fly something else.",
+            "<b>A telescope observes whenever it's in space with power and room on the ship's drives,</b> even while you fly something else.",
             "<b>A body's % is how much of its 5 GB survey has reached KSC,</b> sent by antenna or brought home in a recovered craft. Data still on a telescope doesn't count yet.",
             "<b>Telescopes on the same body add up.</b> Two Survey telescopes finish a body in 15 days instead of 30.",
             "<b>Your Tracking Station level decides what you can study.</b> Level 1: Minmus, Moho, Eve, Duna. Level 2 adds Ike, Gilly, Dres. Level 3 adds Jool, its five moons and Eeloo. Any telescope can study any of them; bigger telescopes are faster.",
             "<b>Each body is worth 100 science,</b> paid as its data reaches KSC: 1 science for every 1%. Your career's science-reward setting scales it, as it does all science.",
             "<b>What the map shows grows with the %.</b> At 0% it's only a dark shape, with no name, icon or orbit line. From 1% it's a blurry picture, still unnamed. At 50% you get its name and orbit line and can target it. It sharpens at 30, 50, 70 and 90%.",
             "<b>Flying into a body's sphere of influence puts it fully on the map at once.</b> Its 100 science still comes only from telescope data.",
-            "<b>Your antenna sets the pace.</b> Small antennas send slower than a telescope collects: a Communotron 16 sends 3.2 kB/s at full signal, and less far away. When the antenna can't keep up or loses contact, data piles up on the drive, then the telescope pauses until there's room again. A dish like the HG-5 keeps up with any telescope.",
+            "<b>The antenna or relay usually sets the pace, not the telescope.</b> A telescope collects 4 to 15 kB/s, but antennas send less: with Kerbalism and RemoteTech a Communotron 16 sends 3.2 kB/s and an HG-5 5.4 kB/s at full signal, less with distance, and nothing without a link. The survey waits on the ship's drives, and the telescope pauses when they're full. The Telescopes tab shows what each one is sending.",
+            "<b>Recovering the ship is the quick route home.</b> Everything on its drives reaches KSC at once.",
             "<b>When a body's whole survey is collected,</b> its telescopes stop and tell you. Pick them a new target."
         };
 
@@ -546,7 +594,7 @@ namespace PhilsObservatory
             }
             GUI.EndScrollView();
             Look.Fill(new Rect(0, PH - 44, PW, 1), Look.Line);
-            GUI.Label(new Rect(16, PH - 44, PW - 32, 44), "Bodies known from the start aren't listed. Days are game days, counted when the antennas keep up.", Look.Small);
+            GUI.Label(new Rect(16, PH - 44, PW - 32, 44), "Bodies known from the start aren't listed. Days are game days at the telescopes' pace; the antenna or relay is usually slower.", Look.Small);
         }
     }
 }

@@ -17,6 +17,8 @@
 //              Phil's Observatory (TB-75M with no telescope data) counted.
 //   Contracts  (run 7) ResearchBodies contracts planted in the save (one accepted with a 75,000 penalty, one
 //              finished), the save loaded with Contract Configurator: withdrawn, no error, no penalty.
+//   Antenna    (runs 10-12, with RemoteTech) a PO-1 test copy with a 3 Mm omni, flown once, then left in a 100 km
+//              orbit and warped at the Space Center: the survey is sent only while linked, Duna's % at KSC rises.
 // Output: <KSP>/ObsCheck/results.log and *.png. Ends with [OBS-CHECK-DONE] and quits KSP.
 using System;
 using System.Collections;
@@ -106,7 +108,7 @@ public class ObsCheck : MonoBehaviour
     // A one-part ship (the PO-1 is a whole probe) in a circular orbit, with a huge battery so power isn't the question.
     // ahead: metres further along the same orbit (for parking parts beside another ship).
     // oldShip: saved as if before Phil's Observatory (a ResearchBodies TB-75M): no telescope data in the save.
-    Vessel Spawn(string name, CelestialBody body, double alt, string target, string partName = "TrackBodiesTelescope", double ahead = 0, bool oldShip = false)
+    Vessel Spawn(string name, CelestialBody body, double alt, string target, string partName = "TrackBodiesTelescope", double ahead = 0, bool oldShip = false, Action<ConfigNode> tweak = null)
     {
         uint id = ShipConstruction.GetUniqueFlightID(HighLogic.CurrentGame.flightState);
         ConfigNode part = ProtoVessel.CreatePartNode(partName, id);
@@ -118,11 +120,32 @@ public class ObsCheck : MonoBehaviour
         }
         foreach (ConfigNode r in part.GetNodes("RESOURCE"))
             if (r.GetValue("name") == "ElectricCharge") { r.SetValue("amount", "1000000", true); r.SetValue("maxAmount", "1000000", true); }
+        tweak?.Invoke(part);
         var orbit = new Orbit(0, 0, body.Radius + alt, 0, 0, ahead / (body.Radius + alt), Planetarium.GetUniversalTime(), body);
         ConfigNode vn = ProtoVessel.CreateVesselNode(name, VesselType.Probe, orbit, 0, new[] { part });
         ProtoVessel pv = HighLogic.CurrentGame.AddVessel(vn);
         W($"Spawned {name} ({pv.vesselRef?.id}) at {alt / 1000:0} km over {body.name}, target '{target}'");
         return pv.vesselRef;
+    }
+
+    // Every part's saved modules, with the telescope's target and the RemoteTech antenna's state (runs 11-12).
+    static string ProtoModules(Vessel v)
+    {
+        if (v?.protoVessel == null) return "no saved ship";
+        return string.Join(" | ", v.protoVessel.protoPartSnapshots.Select(p => p.partName + ": " + string.Join(", ", p.modules.Select(m =>
+            m.moduleName + (m.moduleName == nameof(ModuleObservatoryTelescope) ? $" (target '{m.moduleValues?.GetValue("target")}', {m.moduleValues?.GetValue("status")})"
+            : m.moduleName == "ModuleRTAntenna" ? $" (active {m.moduleValues?.GetValue("IsRTActive")}, powered {m.moduleValues?.GetValue("IsRTPowered")}, omni {m.moduleValues?.GetValue("RTOmniRange")})"
+            : "")).ToArray())).ToArray());
+    }
+
+    static string Field(object o, string name) => o?.GetType().GetField(name)?.GetValue(o)?.ToString() ?? "?";
+
+    // RemoteTech's own answer, by reflection (its public API): does this ship have a link to KSC?
+    static System.Reflection.MethodInfo rtKsc;
+    static bool? RtLinked(Vessel v)
+    {
+        if (rtKsc == null) rtKsc = AssemblyLoader.loadedAssemblies.FirstOrDefault(a => a.name == "RemoteTech")?.assembly.GetType("RemoteTech.API.API")?.GetMethod("HasConnectionToKSC", new[] { typeof(Guid) });
+        try { return rtKsc == null || v == null ? (bool?)null : (bool)rtKsc.Invoke(null, new object[] { v.id }); } catch { return null; }
     }
 
     static ProtoPartModuleSnapshot ScopeSnapshot(Vessel v) =>
@@ -258,6 +281,19 @@ public class ObsCheck : MonoBehaviour
         ObservatoryUi.Scope old = ObservatoryUi.Gather().FirstOrDefault(x => x.Vessel == "zz Obs Old TB-75M");
         Check(old != null && old.NeedsVisit && old.Status == Status.Idle, $"old TB-75M ship counted in the Telescopes tab: {(old == null ? "missing" : old.Part + ", needs a visit " + old.NeedsVisit + ", " + old.Status)}");
         yield return Shot("ksc-telescopes-old-tb75m");
+        // A telescope with a target on a ship Kerbalism has no data for (made mid-scene at the Space Center, as in
+        // run 2): its row and link line must draw without errors.
+        Vessel nd = Spawn("zz Obs No Link Data", B("Kerbin"), 1200000, "Minmus");
+        yield return new WaitForSeconds(3f);
+        int errsNd = errors.Count;
+        ObservatoryUi.Scope ndRow = ObservatoryUi.Gather().FirstOrDefault(x => x.Vessel == "zz Obs No Link Data");
+        string ndLine = ndRow == null ? null : ObservatoryUi.LinkLine(ndRow);
+        bool known = KERBALISM.DB.TryGetVesselData(nd, out KERBALISM.VesselData ndVd) && ndVd != null;
+        yield return new WaitForSeconds(2f);   // the window redraws the tab with this row
+        yield return Shot("ksc-telescopes-no-link-data");
+        Check(ndRow != null && ndLine != null && errors.Count == errsNd,
+            $"a ship without Kerbalism link data (Kerbalism knows it: {known}): listed, link line '{ndLine}', {errors.Count - errsNd} new errors");
+        nd?.Die();
         ObservatoryUi.ShowTab(0);
         ObservatoryUi.Instance?.SetWindow(false);
 
@@ -470,6 +506,9 @@ public class ObsCheck : MonoBehaviour
         Check(st1 == Status.Observing, "unloaded telescope observing: " + st1);
         Check(c1 > c0 + 0.1, $"Duna data collected unloaded: {c0:0.###}% -> {c1:0.###}% ({(c1 - c0) / 100 * 5000:0.#} MB); drives {DriveUsed(bg):0.#} MB");
         Check(ec1 < ec0 - 100, $"unloaded telescope used power: {ec0:0} -> {ec1:0} EC");
+        ObservatoryUi.Scope row = ObservatoryUi.Gather().FirstOrDefault(x => x.Vessel == "zz Obs Flight");
+        W($"Telescopes tab row: linked {row?.Linked}, link {ObservatoryUi.Kbps(row?.LinkRate ?? 0)}, sending {ObservatoryUi.Kbps(row?.SendRate ?? 0)}, waiting {row?.Waiting:0.#} MB");
+        Check(row != null && row.Waiting > 1, $"Telescopes tab counts the survey waiting on the ship's drives: {row?.Waiting:0.#} MB");
         ObservatoryUi.Instance?.SetWindow(true);
         ObservatoryUi.ShowTab(1);
         yield return new WaitForSeconds(1f);
@@ -490,6 +529,79 @@ public class ObsCheck : MonoBehaviour
         foreach (var d in FindObjectsOfType<KSP.UI.Screens.MissionRecoveryDialog>()) Destroy(d.gameObject);
         GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
         yield return new WaitForSeconds(1f);
+
+        // ---- Sending home by antenna, with RemoteTech (runs 10-12; never proven before) ----
+        // A PO-1 with an active 3 Mm omni in a 100 km equatorial orbit passes over KSC every orbit (about 17% of it
+        // in view). Flown once first, as a player launches a ship: RemoteTech fills in an antenna's range, power and
+        // packet rate only on a loaded ship, and picks up a new ship only at a scene load (run 11: a ship spawned at
+        // the Space Center never got a link). Then left at the Space Center, unloaded, at 100x: the survey must be
+        // sent only while linked, and Duna's % at KSC must rise.
+        if (AssemblyLoader.loadedAssemblies.Any(a => a.name == "RemoteTech") && PartLoader.getPartInfoByName("ObsCheckPO1RT") != null)
+        {
+            Vessel rt = Spawn("zz Obs RT", B("Kerbin"), 100000, "Duna", "ObsCheckPO1RT", tweak: p =>
+            {
+                foreach (ConfigNode m in p.GetNodes("MODULE"))
+                    if (m.GetValue("name") == "ModuleRTAntenna") m.SetValue("IsRTActive", "True", true);
+            });
+            // Run 11: the Telescopes tab listed this ship as "saved before Phil's Observatory" (no telescope data found).
+            W("RemoteTech ship as spawned: " + ProtoModules(rt));
+            GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+            int ri = HighLogic.CurrentGame.flightState.protoVessels.FindIndex(p => p.vesselName == "zz Obs RT");
+            FlightDriver.StartAndFocusVessel("persistent", ri);
+            yield return Arrive(GameScenes.FLIGHT, 5f);
+            float rf = Time.realtimeSinceStartup;
+            while ((FlightGlobals.ActiveVessel == null || FlightGlobals.ActiveVessel.packed) && Time.realtimeSinceStartup - rf < 30) yield return new WaitForSeconds(0.5f);
+            Vessel rv = FlightGlobals.ActiveVessel;
+            Check(rv != null && rv.vesselName == "zz Obs RT", "flying the RemoteTech test ship: " + rv?.vesselName);
+            if (rv == null || rv.vesselName != "zz Obs RT") yield break;
+            ModuleObservatoryTelescope rm = rv.FindPartModuleImplementing<ModuleObservatoryTelescope>();
+            PartModule ant = rv.parts.SelectMany(p => p.Modules.Cast<PartModule>()).FirstOrDefault(x => x.moduleName == "ModuleRTAntenna");
+            System.Reflection.PropertyInfo act = ant?.GetType().GetProperty("Activated");
+            bool act0 = act != null && (bool)act.GetValue(ant, null);
+            if (act != null && !act0) act.SetValue(ant, true, null);
+            if (rm != null && rm.target != "Duna") W("Target set on the flown ship: " + rm.SetTarget(B("Duna")));
+            yield return new WaitForSeconds(5f);
+            W($"RemoteTech ship flown: telescope module {(rm == null ? "MISSING" : "target '" + rm.target + "', " + rm.status)}; antenna {(ant == null ? "MISSING" : $"active {act0} -> {Field(ant, "IsRTActive")}, powered {Field(ant, "IsRTPowered")}, omni {Field(ant, "RTOmniRange")} m, packet {Field(ant, "RTPacketSize")} MB / {Field(ant, "RTPacketInterval")} s")}; RemoteTech link to KSC now {RtLinked(rv)}");
+            Check(rm != null && rm.target == "Duna" && ant != null && Field(ant, "IsRTActive") == "True", "flown RemoteTech ship: telescope on Duna, antenna active");
+            GamePersistence.SaveGame("persistent", SaveName, SaveMode.OVERWRITE);
+            HighLogic.LoadScene(GameScenes.SPACECENTER);
+            yield return Arrive(GameScenes.SPACECENTER, 6f);
+            rt = FlightGlobals.Vessels.FirstOrDefault(x => x.vesselName == "zz Obs RT");
+            Check(rt != null && !rt.loaded, "the RemoteTech test ship is now unloaded at the Space Center");
+            if (rt == null) yield break;
+            W("RemoteTech ship left at the Space Center: " + ProtoModules(rt));
+            double rtHome0 = Survey.PercentHome(B("Duna"));
+            int linkedSamples = 0, sendingSamples = 0, sendingUnlinked = 0, rtApiLinked = 0;
+            double maxSend = 0, maxLink = 0;
+            bool shot = false;
+            ObservatoryUi.Instance?.SetWindow(true);
+            ObservatoryUi.ShowTab(1);
+            TimeWarp.SetRate(4, true);   // 100x
+            float rtT0 = Time.realtimeSinceStartup;
+            while (Time.realtimeSinceStartup - rtT0 < 75)
+            {
+                yield return new WaitForSeconds(0.5f);
+                if (RtLinked(rt) == true) rtApiLinked++;
+                ObservatoryUi.Scope s = ObservatoryUi.Gather().FirstOrDefault(x => x.Vessel == "zz Obs RT");
+                if (s == null) continue;
+                if (s.Linked) { linkedSamples++; maxLink = Math.Max(maxLink, s.LinkRate); }
+                if (s.SendRate > 1e-9) { sendingSamples++; maxSend = Math.Max(maxSend, s.SendRate); if (!s.Linked) sendingUnlinked++; }
+                if (!shot && s.Linked && s.SendRate > 1e-9) { shot = true; yield return Shot("ksc-telescopes-rt-sending"); }
+            }
+            TimeWarp.SetRate(0, true);
+            yield return new WaitForSeconds(2f);
+            yield return Shot("ksc-telescopes-rt-after");
+            ObservatoryUi.Instance?.SetWindow(false);
+            double rtHome1 = Survey.PercentHome(B("Duna"));
+            ObservatoryUi.Scope sEnd = ObservatoryUi.Gather().FirstOrDefault(x => x.Vessel == "zz Obs RT");
+            W($"Telescopes tab row at the end: needs a visit {sEnd?.NeedsVisit}, target '{sEnd?.Target}', status {sEnd?.Status}, waiting {sEnd?.Waiting:0.#} MB; RemoteTech itself said linked in {rtApiLinked} samples");
+            W($"RemoteTech pass test: {linkedSamples} linked and {sendingSamples} sending samples of 150; best link {ObservatoryUi.Kbps(maxLink)}, best send {ObservatoryUi.Kbps(maxSend)}; Duna at KSC {rtHome0:0.###}% -> {rtHome1:0.###}%");
+            Check(linkedSamples > 0, "the RemoteTech test ship got a link to KSC on its passes: " + linkedSamples + " samples");
+            Check(sendingSamples > 0 && sendingUnlinked == 0, $"the survey was sent while linked, never while unlinked: {sendingSamples} sending, {sendingUnlinked} unlinked");
+            Check(rtHome1 > rtHome0 + 0.001, $"data sent by antenna reached KSC: Duna {rtHome0:0.###}% -> {rtHome1:0.###}%");
+            rt?.Die();
+        }
+        else W("RemoteTech not loaded: sending by antenna not tested in this run");
 
         // ---- ResearchBodies contracts left in a save (play-test 12-02: Contract Configurator's error, -75,000) ----
         // Planted in the save file, copying a real contract's format: one accepted with a 75,000 failure penalty,

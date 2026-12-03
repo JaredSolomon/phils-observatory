@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2 (not released)
+
+- The Telescopes tab shows each telescope's link to KSC, how fast its survey is
+  being sent and how much is waiting, and the target's % at KSC to one decimal.
+- Corrected "How it works": the antenna or relay, not the telescope, usually sets
+  the pace (an HG-5 does not keep up with every telescope), and recovering the
+  ship is the quick route. "Drives full" now says it's the ship's drives.
+- Target choices are written to KSP.log.
+
 ## 0.1.1 (not released)
 
 From the first play-test.

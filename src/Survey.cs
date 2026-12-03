@@ -146,7 +146,7 @@ namespace PhilsObservatory
                 case Observing: return "Observing " + t;
                 case NoPower: return "No power";
                 case NotSpace: return "Needs to be in space";
-                case DriveFull: return "Drive full: waiting for the antenna";
+                case DriveFull: return "Ship's drives full: waiting to send";
                 case Collected: return "All " + t + " data collected";
                 case Done: return t + " survey complete";
                 case Locked: return t + " needs Tracking Station level " + ObservatoryConfig.LevelFor(target);

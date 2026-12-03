@@ -25,8 +25,8 @@ and shares their look.
 - **Pick a target in the telescope's right-click menu.** "Choose target…" opens
   a picker: each body's %, the other telescopes on it, and how many days it
   would take with this one added. There's no aiming.
-- **A telescope observes whenever it's in space with power and room on its
-  drive,** even while you fly something else.
+- **A telescope observes whenever it's in space with power and room on the
+  ship's drives,** even while you fly something else.
 - **A body's % is how much of its 5 GB survey has reached KSC,** sent by antenna
   or brought home in a recovered craft. Data still on a telescope doesn't count
   yet. Kerbalism carries the survey as one of its own files, so it needs drive
@@ -48,11 +48,14 @@ and shares their look.
   or a plain ball of its colour until that map has loaded.
 - **Flying into a body's sphere of influence puts it fully on the map at once.**
   Its science still comes only from telescope data.
-- **Your antenna sets the pace.** A telescope collects 4 to 15 kB/s. Small
-  antennas send less than that (under Kerbalism and RemoteTech a Communotron 16
-  sends 3.2 kB/s at full signal, and less far away), so the data piles up on the
-  drive and the telescope pauses when it's full. A dish like the HG-5 keeps up
-  with any telescope.
+- **The antenna or relay usually sets the pace, not the telescope.** A telescope
+  collects 4 to 15 kB/s, but antennas send less: under Kerbalism and RemoteTech a
+  Communotron 16 sends 3.2 kB/s and an HG-5 5.4 kB/s at full signal, less with
+  distance, and nothing without a link. The survey waits on the ship's drives,
+  and the telescope pauses when they're full. The Telescopes tab shows each
+  telescope's link and what it's sending.
+- **Recovering the ship is the quick route home:** everything on its drives
+  reaches KSC at once.
 - **When a body's whole survey is collected,** its telescopes stop and say so.
   Pick them a new target.
 - KSP's own contracts stay off a body until its name is on the map.

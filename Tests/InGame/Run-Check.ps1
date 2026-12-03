@@ -82,6 +82,8 @@ try {
   # Test-only parts in the original colors, for the before/after picture (made by Tools\Make-Textures.ps1).
   Copy-Item "$here\Before.cfg" "$K\GameData\zz_ObsCheck\" -Force
   Copy-Item "$here\before" "$K\GameData\zz_ObsCheck\before" -Recurse -Force
+  # Test-only PO-1 with a RemoteTech antenna (used only when RemoteTech is among the borrowed mods).
+  Copy-Item "$here\RemoteTechTest.cfg" "$K\GameData\zz_ObsCheck\" -Force
   Set-Content "$K\ObsCheck\run.flag" 'run' -Encoding ascii
   "Phil's Observatory DLL md5 " + (Get-FileHash "$K\GameData\PhilsObservatory\Plugins\PhilsObservatory.dll" -Algorithm MD5).Hash.ToLower()
 

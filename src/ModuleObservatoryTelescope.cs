@@ -52,7 +52,12 @@ namespace PhilsObservatory
         // Sets the target (null for none). A body the Tracking Station can't reach yet is refused.
         public bool SetTarget(CelestialBody b)
         {
-            if (b != null && !ObservatoryConfig.IsOpen(b)) return false;
+            if (b != null && !ObservatoryConfig.IsOpen(b))
+            {
+                Debug.Log(ObservatoryConfig.Log + $"{vessel?.GetDisplayName()}: {part?.partInfo?.title} refused target {b.name} (Tracking Station level {ObservatoryConfig.TrackingLevel()})");
+                return false;
+            }
+            Debug.Log(ObservatoryConfig.Log + $"{vessel?.GetDisplayName()}: {part?.partInfo?.title} target {(string.IsNullOrEmpty(target) ? "none" : target)} -> {(b == null ? "none" : b.name)}");
             target = b == null ? "" : b.name;
             status = b == null ? Status.Idle : Status.Observing;
             Refresh();
