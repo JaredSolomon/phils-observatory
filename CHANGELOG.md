@@ -1,5 +1,12 @@
 # Changelog
 
+## Fork, unreleased
+
+- The Observatory window and the target picker use KSP's own graphics, font and text colors, so they look like other KSP windows and
+  follow UI themes such as ZTheme.
+- Plainer: no banner title bars, count badges or all-capitals labels. Every function is still there.
+- A telescope with a long part name no longer runs over its own row.
+
 ## 0.1.2 (not released)
 
 - The Telescopes tab shows each telescope's link to KSC, how fast its survey is

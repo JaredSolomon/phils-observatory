@@ -12,7 +12,7 @@ namespace PhilsObservatory
     public class ObservatoryUi : MonoBehaviour
     {
         const string LockId = "PhilsObservatoryWindow";
-        const float W = 650, H = 600, PW = 760, PH = 520, ListW = 250;
+        const float W = 720, H = 600, PW = 820, PH = 520, ListW = 270;
 
         static ObservatoryUi instance;
         static bool windowOpen;
@@ -180,6 +180,7 @@ namespace PhilsObservatory
             if (pickerFor != null && !showPicker) pickerFor = null;
             if (!windowOpen && !showPicker) { Unlock(); return; }
             Look.Init();
+            GUI.skin = Look.Skin;
 
             if (Time.realtimeSinceStartup - scopesAt > 1.5f) { scopes = Gather(); scopesAt = Time.realtimeSinceStartup; }
 
@@ -218,50 +219,36 @@ namespace PhilsObservatory
             locked = false;
         }
 
-        // Title bar: icon, name, a pill, close.
-        bool Header(float w, string left, string bold, string pill)
+        const float TitleH = 36;
+
+        // Title bar: the name, a note on the right, and close. Drags the window.
+        bool Header(float w, string title, string note, string left = null)
         {
-            Look.Fill(new Rect(0, 0, w, 46), Look.Panel2, 10);
-            Look.Fill(new Rect(0, 30, w, 16), Look.Panel2);
-            Look.Fill(new Rect(0, 46, w, 1), Look.Line);
-            GUI.DrawTexture(new Rect(12, 9, 28, 28), Look.Icon, ScaleMode.ScaleToFit, true);
-            GUI.Label(new Rect(48, 0, 400, 46), Look.Paint(left, Look.Ink3) + "<b>" + Look.Paint(bold, Look.Ink) + "</b>", Look.Title);
-            float pw = Look.Pill.CalcSize(new GUIContent(pill)).x + 26;
-            var pr = new Rect(w - 46 - pw, 12, pw, 22);
-            Look.Fill(pr, Look.Panel3, 11);
-            GUI.Label(pr, pill, Look.Pill);
-            var x = new Rect(w - 40, 8, 30, 30);
-            bool hover = x.Contains(Event.current.mousePosition);
-            if (hover) Look.Fill(x, Look.Panel3, 6);
-            Look.Picture(new Rect(x.x + 9, x.y + 9, 12, 12), Look.Cross, hover ? Look.Ink : Look.Ink2);
-            bool close = GUI.Button(x, GUIContent.none, GUIStyle.none);
-            GUI.DragWindow(new Rect(0, 0, w - 50, 46));
+            GUI.Label(new Rect(0, 0, w, TitleH), title, Look.Title);
+            if (left != null) GUI.Label(new Rect(14, 0, w / 2 - 80, TitleH), left, Look.SmallLine);
+            GUI.Label(new Rect(w - 344, 0, 300, TitleH), note, Look.SmallRight);
+            bool close = GUI.Button(new Rect(w - 34, 8, 24, 22), "×", Look.Close);
+            GUI.DragWindow(new Rect(0, 0, w - 40, TitleH));
             return close;
         }
 
         void DrawWindow(int id)
         {
             int ts = ObservatoryConfig.TrackingLevel();
-            if (Header(W, "Phil's ", "Observatory", "Tracking Station level " + ts)) { SetWindow(false); return; }
+            if (Header(W, "Observatory", "Tracking Station level " + ts)) { SetWindow(false); return; }
 
             // Tabs.
             string[] names = { "Bodies", "Telescopes  " + Look.Paint(scopes.Count.ToString(), Look.Ink3), "How it works" };
-            float tx = 10;
+            const float top = TitleH + 34;
+            float tw = (W - 16 - 8) / 3;
             for (int i = 0; i < names.Length; i++)
-            {
-                float tw = Look.Tab.CalcSize(new GUIContent(names[i])).x + 24;
-                var r = new Rect(tx, 47, tw, 40);
-                GUI.Label(r, names[i], tab == i ? Look.TabOn : Look.Tab);
-                if (tab == i) Look.Fill(new Rect(r.x, r.yMax - 2, r.width, 2), Look.Amber);
-                if (GUI.Button(r, GUIContent.none, GUIStyle.none)) tab = i;
-                tx += tw + 2;
-            }
-            Look.Fill(new Rect(0, 87, W, 1), Look.Line);
+                if (Look.Btn(new Rect(8 + i * (tw + 4), TitleH, tw, 28), names[i], tab == i)) tab = i;
 
-            var area = new Rect(0, 88, W, H - 88);
+            var area = new Rect(8, top, W - 16, H - top - 8);
+            Look.Box(area);
             if (ObservatoryScenario.Instance == null || ObservatoryScenario.Instance.StandingDown)
             {
-                GUI.Label(new Rect(20, 110, W - 40, 80), ObservatoryScenario.Instance == null
+                GUI.Label(new Rect(20, top + 10, W - 40, 80), ObservatoryScenario.Instance == null
                     ? "Load a career save to see your bodies and telescopes."
                     : HighLogic.CurrentGame?.Mode == Game.Modes.SANDBOX ? "Sandbox: every body is known, so there's nothing to research."
                     : "ResearchBodies is still installed. Remove it and Phil's Observatory takes over.", Look.Text);
@@ -282,11 +269,11 @@ namespace PhilsObservatory
 
             // The list.
             var listArea = new Rect(area.x, area.y, ListW, area.height);
-            Look.Fill(new Rect(listArea.xMax, listArea.y, 1, listArea.height), Look.Line);
+            Look.Fill(new Rect(listArea.xMax, listArea.y + 6, 1, listArea.height - 12), Look.Line);
             float rowsH = 40 + bodies.Count * 42 + ObservatoryConfig.MaxLevel * 30 + 20;
-            listScroll = GUI.BeginScrollView(listArea, listScroll, new Rect(0, 0, ListW - 16, rowsH));
+            listScroll = Look.Scroll(listArea, listScroll, new Rect(0, 0, ListW - 16, rowsH));
             float y = 6;
-            GUI.Label(new Rect(14, y, 200, 22), "KNOWN FROM THE START", Look.Eyebrow);
+            GUI.Label(new Rect(14, y, 200, 22), "Known from the start", Look.Heading);
             y += 22;
             float kx = 14;
             foreach (string k in ObservatoryConfig.Known)
@@ -301,26 +288,25 @@ namespace PhilsObservatory
             for (int lvl = 1; lvl <= ObservatoryConfig.MaxLevel; lvl++)
             {
                 bool locked = lvl > ts;
-                GUI.Label(new Rect(14, y + 6, 200, 22), "TRACKING STATION " + lvl, Look.Eyebrow);
-                if (locked) GUI.Label(new Rect(ListW - 80, y + 6, 54, 22), Look.Paint("locked", Look.Ink3), Look.Small);
+                GUI.Label(new Rect(14, y + 6, 200, 22), "Tracking Station level " + lvl, Look.Heading);
+                if (locked) GUI.Label(new Rect(ListW - 86, y + 6, 60, 22), "locked", Look.SmallRight);
                 y += 30;
                 foreach (CelestialBody b in bodies.Where(b => ObservatoryConfig.LevelFor(b) == lvl))
                 {
                     var r = new Rect(6, y, ListW - 28, 40);
-                    bool cur = sel == b, hover = r.Contains(Event.current.mousePosition);
-                    if (cur || hover) Look.Fill(r, Look.Panel3, 7);
-                    if (cur) Look.Outline(r, Look.Wash(Look.Amber, 0.5f), 7);
+                    if (sel == b) Look.Chosen(r);
+                    else if (r.Contains(Event.current.mousePosition)) Look.Fill(r, Look.Line, 4);
                     double pct = Survey.PercentHome(b);
                     int shown = Survey.Shown(pct);
                     bool full = sc.IsFull(b);
                     Look.Dot(new Rect(r.x + 8, r.y + 9, 22, 22), b, Visibility.Detail(shown, full), locked);
-                    GUI.Label(new Rect(r.x + 38, r.y + 4, 120, 22), Look.Paint(ObservatoryConfig.Name(b), locked ? Look.Ink3 : Look.Ink), Look.TextInk);
+                    GUI.Label(new Rect(r.x + 38, r.y + 4, 80, 22), Look.Paint(ObservatoryConfig.Name(b), locked ? Look.Ink3 : Look.Ink), Look.TextInk);
                     if (!locked)
                     {
-                        Look.Fill(new Rect(r.x + 38, r.y + 28, 110, 3), Look.Line, 1.5f);
-                        Look.Fill(new Rect(r.x + 38, r.y + 28, 110 * (float)(pct / 100), 3), Look.Amber, 1.5f);
+                        Look.Fill(new Rect(r.x + 38, r.y + 28, 110, 3), Look.Dark, 1.5f);
+                        Look.Fill(new Rect(r.x + 38, r.y + 28, 110 * (float)(pct / 100), 3), Look.Accent, 1.5f);
                         int n = scopes.Count(s => s.Target == b.name && s.Working);
-                        if (n > 0) Look.Chip(r.x + 154, r.y + 10, n.ToString(), Look.Data, Look.Wash(Look.Data, 0.2f));
+                        if (n > 0) GUI.Label(new Rect(r.x + 120, r.y + 4, 60, 20), Look.Paint(n + (n == 1 ? " scope" : " scopes"), Look.Data), Look.Small);
                         GUI.Label(new Rect(r.xMax - 50, r.y, 42, 40), shown + "%", Look.NumRight);
                     }
                     if (GUI.Button(r, GUIContent.none, GUIStyle.none)) selected = b.name;
@@ -332,7 +318,7 @@ namespace PhilsObservatory
             // The selected body.
             if (sel == null) return;
             var d = new Rect(area.x + ListW + 1, area.y, area.width - ListW - 1, area.height);
-            detailScroll = GUI.BeginScrollView(d, detailScroll, new Rect(0, 0, d.width - 16, 620));
+            detailScroll = Look.Scroll(d, detailScroll, new Rect(0, 0, d.width - 16, 620));
             Detail(d.width - 16, sel, ts);
             GUI.EndScrollView();
         }
@@ -347,21 +333,21 @@ namespace PhilsObservatory
             Look.Dot(new Rect(x, y, 52, 52), b, Visibility.Detail(shown, full), locked);
             GUI.Label(new Rect(x + 66, y + 2, 200, 30), ObservatoryConfig.Name(b), Look.Big);
             GUI.Label(new Rect(x + 66, y + 32, 200, 20), ObservatoryConfig.Kind(b), Look.Small);
-            string chip; Color ci, cf;
-            if (locked) { chip = "Needs level " + ObservatoryConfig.LevelFor(b); ci = Look.Ink3; cf = Look.Panel3; }
-            else if (shown >= 100) { chip = "Complete"; ci = Look.Good; cf = Look.Wash(Look.Good); }
-            else if (full) { chip = "Visited: fully on the map"; ci = Look.Good; cf = Look.Wash(Look.Good); }
-            else if (shown >= 50) { chip = "Charted"; ci = Look.Good; cf = Look.Wash(Look.Good); }
-            else if (shown >= 1) { chip = "Blurry, unnamed"; ci = Look.Amber; cf = Look.Wash(Look.Amber); }
-            else { chip = "Dark, unnamed"; ci = Look.Ink2; cf = Look.Panel3; }
-            Look.Chip(w - 12, y + 16, chip, ci, cf, right: true);
+            string state; Color ink;
+            if (locked) { state = "Needs level " + ObservatoryConfig.LevelFor(b); ink = Look.Ink3; }
+            else if (shown >= 100) { state = "Complete"; ink = Look.Good; }
+            else if (full) { state = "Visited: fully on the map"; ink = Look.Good; }
+            else if (shown >= 50) { state = "Charted"; ink = Look.Good; }
+            else if (shown >= 1) { state = "Blurry, unnamed"; ink = Look.Warn; }
+            else { state = "Dark, unnamed"; ink = Look.Ink2; }
+            Look.Note(w - 12, y + 16, state, ink);
             y += 72;
 
             if (locked)
             {
                 string same = string.Join(", ", ObservatoryConfig.StudyableBodies().Where(o => ObservatoryConfig.LevelFor(o) == ObservatoryConfig.LevelFor(b)).Select(ObservatoryConfig.Name).ToArray());
                 var box = new Rect(x, y, w - 30, 92);
-                Look.Outline(box, Look.Line2, 9);
+                Look.Box(box);
                 GUI.Label(new Rect(box.x + 14, box.y + 8, box.width - 28, box.height - 16),
                     $"<b>{Look.Paint("Needs Tracking Station level " + ObservatoryConfig.LevelFor(b) + ".", Look.Ink)}</b> Upgrade the Tracking Station at the Space Center and your telescopes can study {same}. Any telescope will do; bigger ones are faster.", Look.Text);
                 y += 104;
@@ -371,23 +357,23 @@ namespace PhilsObservatory
 
             // Survey at KSC.
             double size = Survey.SizeMB(b) / 1000, sci = Survey.ScienceHome(b), sciMax = Survey.ScienceMax(b);
-            GUI.Label(new Rect(x, y, 300, 18), "SURVEY DATA AT KSC", Look.Eyebrow); y += 20;
+            GUI.Label(new Rect(x, y, 300, 18), "Survey data at KSC", Look.Heading); y += 20;
             GUI.Label(new Rect(x, y, 90, 34), shown + "%", Look.Big);
-            GUI.Label(new Rect(x + 86, y + 6, w - 120, 26), $"{pct / 100 * size:0.00} of {size:0.00} GB · {sci:0} of {sciMax:0} science", Look.Faint);
+            GUI.Label(new Rect(x + 66, y + 5, w - 100, 26), $"{pct / 100 * size:0.00} of {size:0.00} GB · {sci:0} of {sciMax:0} science", Look.Faint);
             y += 38;
             var bar = new Rect(x, y, w - 30, 10);
-            Look.Fill(bar, Look.Line, 5);
+            Look.Fill(bar, Look.Dark, 3);
             float inFlight = (float)Math.Max(0, collected - pct);
-            Look.Fill(new Rect(bar.x, bar.y, bar.width * (float)(pct / 100), 10), Look.Amber, 5);
-            if (inFlight > 0.05f) Look.Fill(new Rect(bar.x + bar.width * (float)(pct / 100), bar.y, bar.width * inFlight / 100, 10), Look.Wash(Look.Data, 0.75f), 0);
+            Look.Fill(new Rect(bar.x, bar.y, bar.width * (float)(pct / 100), 10), Look.Accent, 3);
+            if (inFlight > 0.05f) Look.Fill(new Rect(bar.x + bar.width * (float)(pct / 100), bar.y, bar.width * inFlight / 100, 10), Look.Data, 0);
             y += 16;
-            Look.Fill(new Rect(x, y + 5, 9, 9), Look.Amber, 2); GUI.Label(new Rect(x + 14, y, 80, 18), "At KSC", Look.Faint);
+            Look.Fill(new Rect(x, y + 5, 9, 9), Look.Accent, 2); GUI.Label(new Rect(x + 14, y, 80, 18), "At KSC", Look.Faint);
             Look.Fill(new Rect(x + 80, y + 5, 9, 9), Look.Data, 2);
             GUI.Label(new Rect(x + 94, y, w - 130, 18), $"Collected, not home yet ({inFlight / 100 * size * 1000:0} MB)", Look.Faint);
             y += 30;
 
             // Telescopes on it.
-            GUI.Label(new Rect(x, y, 300, 18), "TELESCOPES ON " + ObservatoryConfig.Name(b).ToUpperInvariant(), Look.Eyebrow); y += 22;
+            GUI.Label(new Rect(x, y, 300, 18), "Telescopes on " + ObservatoryConfig.Name(b), Look.Heading); y += 22;
             List<Scope> on = scopes.Where(s => s.Target == b.name && s.Status != Status.Idle).ToList();
             if (on.Count == 0)
             {
@@ -399,10 +385,10 @@ namespace PhilsObservatory
                 foreach (Scope s in on)
                 {
                     var r = new Rect(x, y, w - 30, 40);
-                    Look.Fill(r, Look.Panel2, 7);
+                    Look.Box(r);
                     GUI.Label(new Rect(r.x + 10, r.y + 3, r.width - 200, 20), Look.Paint(s.Vessel, Look.Ink), Look.TextInk);
-                    GUI.Label(new Rect(r.x + 10, r.y + 20, r.width - 200, 18), $"{s.Part} · {s.Days:0.#} days alone", Look.Small);
-                    StatusChip(r.xMax - 8, r.y + 10, s.Status, b, true, s.Linked);
+                    GUI.Label(new Rect(r.x + 10, r.y + 20, r.width - 20, 18), $"{s.Part} · {s.Days:0.#} days alone", Look.SmallLine);
+                    StatusNote(r.xMax - 8, r.y + 3, s.Status, s.Linked);
                     y += 44;
                 }
                 List<Scope> working = on.Where(s => s.Working).ToList();
@@ -413,7 +399,7 @@ namespace PhilsObservatory
             }
 
             // The map steps.
-            GUI.Label(new Rect(x, y, 300, 18), "WHAT THE MAP SHOWS", Look.Eyebrow); y += 22;
+            GUI.Label(new Rect(x, y, 300, 18), "What the map shows", Look.Heading); y += 22;
             (int at, string what)[] steps =
             {
                 (0, "A dark shape only: no name, icon or orbit line"), (1, "A blurry picture, still unnamed"), (30, "A little sharper"),
@@ -424,9 +410,9 @@ namespace PhilsObservatory
             for (int i = 0; i < steps.Length; i++)
             {
                 var r = new Rect(x, y, w - 30, 22);
-                if (i == cur) Look.Fill(r, Look.Wash(Look.Amber), 5);
+                if (i == cur) Look.Chosen(r);
                 Color c = i == cur ? Look.Ink : i < cur ? Look.Ink2 : Look.Ink3;
-                GUI.Label(new Rect(r.x + 8, r.y, 44, 22), Look.Paint(steps[i].at + "%", i == cur ? Look.Amber : c), Look.Num);
+                GUI.Label(new Rect(r.x + 8, r.y, 44, 22), Look.Paint(steps[i].at + "%", i == cur ? Look.Accent : c), Look.Num);
                 GUI.Label(new Rect(r.x + 56, r.y, r.width - 60, 22), Look.Paint(steps[i].what, c), Look.Text);
                 y += 23;
             }
@@ -434,7 +420,7 @@ namespace PhilsObservatory
                 GUI.Label(new Rect(x, y + 6, w - 30, 40), "A ship has been in its sphere of influence, so the map already shows everything. The survey still pays its science.", Look.Faint);
         }
 
-        float StatusChip(float right, float y, string code, CelestialBody b, bool alignRight, bool linked = true)
+        void StatusNote(float right, float y, string code, bool linked)
         {
             string text;
             switch (code)
@@ -450,8 +436,7 @@ namespace PhilsObservatory
             }
             int mood = Status.Mood(code);
             Color ink = mood == 0 ? Look.Good : mood == 1 ? Look.Warn : mood == 2 ? Look.Bad : Look.Ink2;
-            Color fill = mood == 3 ? Look.Panel3 : Look.Wash(ink, 0.16f);
-            return Look.Chip(right, y, text, ink, fill, alignRight);
+            Look.Note(right, y, text, ink);
         }
 
         // ---- Telescopes tab ------------------------------------------------------------------------
@@ -459,7 +444,7 @@ namespace PhilsObservatory
         void Telescopes(Rect area)
         {
             float rowH = 84, innerH = Math.Max(area.height, 20 + scopes.Count * (rowH + 8) + 60);
-            scopeScroll = GUI.BeginScrollView(area, scopeScroll, new Rect(0, 0, area.width - 16, innerH));
+            scopeScroll = Look.Scroll(area, scopeScroll, new Rect(0, 0, area.width - 16, innerH));
             float x = 14, y = 12, w = area.width - 44;
             if (scopes.Count == 0)
             {
@@ -469,9 +454,9 @@ namespace PhilsObservatory
             foreach (Scope s in scopes)
             {
                 var r = new Rect(x, y, w, rowH);
-                Look.Fill(r, Look.Panel2, 9);
+                Look.Box(r);
                 GUI.Label(new Rect(r.x + 12, r.y + 6, w - 230, 22), "<b>" + Look.Paint(s.Vessel, Look.Ink) + "</b>  " + Look.Paint(s.Part, Look.Ink3), Look.TextInk);
-                StatusChip(r.xMax - 10, r.y + 8, s.Status, s.TargetBody, true, s.Linked);
+                StatusNote(r.xMax - 10, r.y + 8, s.Status, s.Linked);
                 CelestialBody t = s.TargetBody;
                 double rate = s.Status == Status.Observing ? ObservatoryConfig.SurveyMB / (s.Days * ObservatoryConfig.DaySeconds) * 1000 : 0;
                 string drive = s.Unlimited ? $"Ship's drives {s.Used:0} MB (no limit)" : s.Capacity > 0 ? $"Ship's drives {s.Used:N0} / {s.Capacity:N0} MB" : "No drive";
@@ -525,11 +510,11 @@ namespace PhilsObservatory
             float w = area.width - 60, y = 14;
             float innerH = 20;
             foreach (string r in rules) innerH += Look.Text.CalcHeight(new GUIContent(r), w) + 10;
-            helpScroll = GUI.BeginScrollView(area, helpScroll, new Rect(0, 0, area.width - 16, Math.Max(area.height, innerH)));
+            helpScroll = Look.Scroll(area, helpScroll, new Rect(0, 0, area.width - 16, Math.Max(area.height, innerH)));
             foreach (string r in rules)
             {
                 float h = Look.Text.CalcHeight(new GUIContent(r), w);
-                Look.Fill(new Rect(18, y + 7, 6, 6), Look.Amber, 3);
+                Look.Fill(new Rect(18, y + 7, 6, 6), Look.Accent, 3);
                 GUI.Label(new Rect(32, y, w, h), r.Replace("<b>", "<b><color=" + Look.Html(Look.Ink) + ">").Replace("</b>", "</color></b>"), Look.Text);
                 y += h + 10;
             }
@@ -543,26 +528,26 @@ namespace PhilsObservatory
             ModuleObservatoryTelescope me = pickerFor;
             if (me == null) return;
             string title = me.part.partInfo?.title ?? "Telescope";
-            if (Header(PW, "Choose a target · ", me.vessel.GetDisplayName(), $"{title} · {me.daysAlone:0.#} days alone")) { pickerFor = null; return; }
+            if (Header(PW, "Choose a target", $"{me.daysAlone:0.#} days alone", me.vessel.GetDisplayName() + " · " + title)) { pickerFor = null; return; }
 
-            float[] cols = { 16, 54, 236, 312, 470, 620 };
-            float y = 54;
-            string[] heads = { "", "BODY", "AT KSC", "OTHER TELESCOPES", "DONE WITH THIS ONE", "" };
-            for (int i = 0; i < heads.Length; i++) GUI.Label(new Rect(cols[i], y, 150, 20), heads[i], Look.Eyebrow);
+            float[] cols = { 12, 50, 232, 308, 466, 660 };
+            float y = TitleH + 4;
+            string[] heads = { "", "Body", "At KSC", "Other telescopes", "Done with this one", "" };
+            for (int i = 0; i < heads.Length; i++) GUI.Label(new Rect(cols[i] + 8, y, 150, 20), heads[i], Look.Heading);
             y += 24;
-            Look.Fill(new Rect(0, y, PW, 1), Look.Line);
 
             int ts = ObservatoryConfig.TrackingLevel();
             List<CelestialBody> open = ObservatoryConfig.StudyableBodies().Where(b => ObservatoryConfig.LevelFor(b) <= ts).ToList();
-            var listArea = new Rect(0, y + 1, PW, PH - y - 1 - 44);
-            pickScroll = GUI.BeginScrollView(listArea, pickScroll, new Rect(0, 0, PW - 16, 10 + open.Count * 52 + 3 * 40));
+            var listArea = new Rect(8, y, PW - 16, PH - y - 44);
+            Look.Box(listArea);
+            pickScroll = Look.Scroll(listArea, pickScroll, new Rect(0, 0, PW - 32, 10 + open.Count * 52 + 3 * 40));
             float ry = 6;
             foreach (CelestialBody b in open)
             {
-                var r = new Rect(8, ry, PW - 32, 48);
+                var r = new Rect(4, ry, PW - 40, 48);
                 bool cur = me.target == b.name;
-                if (cur) { Look.Fill(r, Look.Wash(Look.Amber), 8); Look.Outline(r, Look.Wash(Look.Amber, 0.5f), 8); }
-                else if (r.Contains(Event.current.mousePosition)) Look.Fill(r, Look.Panel2, 8);
+                if (cur) Look.Chosen(r);
+                else if (r.Contains(Event.current.mousePosition)) Look.Fill(r, Look.Line, 4);
                 double pct = Survey.PercentHome(b), collected = Survey.PercentCollected(b);
                 int shown = Survey.Shown(pct);
                 bool full = ObservatoryScenario.Instance != null && ObservatoryScenario.Instance.IsFull(b);
@@ -587,13 +572,12 @@ namespace PhilsObservatory
             {
                 string names = string.Join(", ", ObservatoryConfig.StudyableBodies().Where(b => ObservatoryConfig.LevelFor(b) == lvl).Select(ObservatoryConfig.Name).ToArray());
                 if (names == "") continue;
-                Look.Fill(new Rect(8, ry + 2, PW - 32, 1), Look.Line);
+                Look.Fill(new Rect(8, ry + 2, PW - 48, 1), Look.Line);
                 Look.Picture(new Rect(cols[0] + 5, ry + 13, 16, 16), Look.Lock, Look.Ink3);
                 GUI.Label(new Rect(cols[1], ry + 4, PW - 120, 36), Look.Paint($"{names} · need Tracking Station level {lvl}", Look.Ink3), Look.Text);
                 ry += 40;
             }
             GUI.EndScrollView();
-            Look.Fill(new Rect(0, PH - 44, PW, 1), Look.Line);
             GUI.Label(new Rect(16, PH - 44, PW - 32, 44), "Bodies known from the start aren't listed. Days are game days at the telescopes' pace; the antenna or relay is usually slower.", Look.Small);
         }
     }
