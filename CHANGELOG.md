@@ -2,6 +2,7 @@
 
 ## Fork, unreleased
 
+- Clicks on its windows no longer reach what's behind them, including the click that closes one.
 - The Observatory window and the target picker use KSP's own graphics, font and text colors, so they look like other KSP windows and
   follow UI themes such as ZTheme.
 - Plainer: no banner title bars, count badges or all-capitals labels. Every function is still there.

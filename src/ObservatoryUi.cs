@@ -25,7 +25,6 @@ namespace PhilsObservatory
         Vector2 listScroll, detailScroll, scopeScroll, helpScroll, pickScroll;
         List<Scope> scopes = new List<Scope>();
         float scopesAt = -10;
-        bool locked;
 
         public static void OpenPicker(ModuleObservatoryTelescope m)
         {
@@ -52,7 +51,6 @@ namespace PhilsObservatory
             GameEvents.onGUIApplicationLauncherReady.Remove(AddButton);
             GameEvents.onGUIApplicationLauncherDestroyed.Remove(RemoveButton);
             RemoveButton();
-            Unlock();
             pickerFor = null;
             if (instance == this) instance = null;
         }
@@ -178,7 +176,7 @@ namespace PhilsObservatory
         {
             bool showPicker = pickerFor != null && HighLogic.LoadedSceneIsFlight && pickerFor.vessel == FlightGlobals.ActiveVessel;
             if (pickerFor != null && !showPicker) pickerFor = null;
-            if (!windowOpen && !showPicker) { Unlock(); return; }
+            if (!windowOpen && !showPicker) return;
             Look.Init();
             GUI.skin = Look.Skin;
 
@@ -194,30 +192,20 @@ namespace PhilsObservatory
             winRect.x = Mathf.Clamp(winRect.x, 0, Mathf.Max(0, sw - W)); winRect.y = Mathf.Clamp(winRect.y, 0, Mathf.Max(0, sh - 60));
             pickRect.x = Mathf.Clamp(pickRect.x, 0, Mathf.Max(0, sw - PW)); pickRect.y = Mathf.Clamp(pickRect.y, 0, Mathf.Max(0, sh - 60));
 
-            bool over = false;
-            Vector2 mouse = Event.current.mousePosition;
             if (windowOpen)
             {
                 winRect = GUI.Window(GetHashCode(), winRect, DrawWindow, GUIContent.none, Look.Window);
-                over |= winRect.Contains(mouse);
+                if (windowOpen) ClickShield.Cover(LockId, Pixels(winRect, scale), ControlTypes.All);
             }
             if (showPicker)
             {
                 pickRect = GUI.Window(GetHashCode() + 1, pickRect, DrawPicker, GUIContent.none, Look.Window);
-                over |= pickRect.Contains(mouse);
+                if (pickerFor != null) ClickShield.Cover(LockId + "Picker", Pixels(pickRect, scale), ControlTypes.All);
             }
             GUI.matrix = old;
-
-            if (over && !locked) { InputLockManager.SetControlLock(ControlTypes.All, LockId); locked = true; }
-            else if (!over) Unlock();
         }
 
-        void Unlock()
-        {
-            if (!locked) return;
-            InputLockManager.RemoveControlLock(LockId);
-            locked = false;
-        }
+        static Rect Pixels(Rect r, float scale) => new Rect(r.x * scale, r.y * scale, r.width * scale, r.height * scale);
 
         const float TitleH = 36;
 
